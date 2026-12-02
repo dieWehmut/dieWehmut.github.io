@@ -616,6 +616,14 @@
   background: var(--site-bg);
 }
 
+html.markdown-editor-fullscreen-active .desktop-layout__sidebar {
+  display: none;
+}
+
+html.markdown-editor-fullscreen-active .desktop-layout__main {
+  width: 100%;
+}
+
 /* The editor owns the viewport while fullscreen. Keep shell overlays from
    covering its toolbar or stealing the lower-right editing area. */
 html.markdown-editor-fullscreen-active .route-breadcrumb,

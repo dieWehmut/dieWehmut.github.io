@@ -22,6 +22,11 @@ const checks = [
     /\.md-editable-block\.is-fullscreen\s*\{[\s\S]*?position:\s*fixed[\s\S]*?inset:\s*0[\s\S]*?width:\s*100vw[\s\S]*?height:\s*100dvh[\s\S]*?z-index:\s*1100/.test(styles),
   ],
   [
+    'fullscreen hides the left sidebar and releases its reserved width',
+    /markdown-editor-fullscreen-active[^{}]*\.desktop-layout__sidebar\s*\{[\s\S]*?display:\s*none/.test(styles)
+      && /markdown-editor-fullscreen-active[^{}]*\.desktop-layout__main\s*\{[\s\S]*?width:\s*100%/.test(styles),
+  ],
+  [
     'fullscreen escapes progressive chunk containment',
     /markdown-editor-fullscreen-active[^{}]*\.markdown-content__chunk\s*\{[\s\S]*?content-visibility:\s*visible/.test(styles),
   ],
