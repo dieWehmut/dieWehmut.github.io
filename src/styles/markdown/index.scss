@@ -611,9 +611,10 @@
   margin: 0;
   border: 0;
   border-radius: 0;
-  /* Opaque on purpose: the block now covers the article it came from, and a math
-     block's own background is only a translucent wash over the page. */
-  background: var(--site-bg);
+  /* Fullscreen is an editing canvas. Keep the code surface opaque instead of
+     revealing the surrounding light-theme page through unused space. */
+  background: var(--md-code-bg);
+  color: var(--md-code-text);
 }
 
 html.markdown-editor-fullscreen-active .desktop-layout__sidebar {
@@ -663,9 +664,27 @@ html.markdown-editor-fullscreen-active .markdown-body .markdown-content__chunk {
 }
 
 .md-editable-block.is-fullscreen .md-code-preview {
+  width: 100%;
   max-height: none;
 }
 
+.md-editable-block.is-fullscreen .md-editable-toolbar {
+  min-height: 44px;
+  padding: 8px 16px;
+  border-bottom-color: rgb(var(--site-accent-rgb) / 0.24);
+  background: color-mix(in srgb, var(--md-code-bg) 92%, #000);
+}
+
+.md-editable-block.is-fullscreen .md-editable-action:hover,
+.md-editable-block.is-fullscreen .md-editable-action:focus-visible,
+.md-editable-block.is-fullscreen .md-code-copy:hover,
+.md-editable-block.is-fullscreen .md-code-copy:focus-visible {
+  color: var(--md-code-text);
+}
+
+.md-editable-block.is-fullscreen .md-run-output {
+  background: color-mix(in srgb, var(--md-code-bg) 90%, #000);
+}
 .md-editable-block.is-fullscreen .md-editable-textarea {
   height: 100% !important;
   max-height: none;

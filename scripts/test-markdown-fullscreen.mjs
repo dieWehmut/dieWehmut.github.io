@@ -18,6 +18,16 @@ const checks = [
       && /body\.style\.overflow\s*=\s*bodyOverflowBeforeFullscreen/.test(markdown),
   ],
   [
+    'fullscreen uses an opaque code canvas instead of the page background',
+    /\.md-editable-block\.is-fullscreen\s*\{[\s\S]*?background:\s*var\(--md-code-bg\)[\s\S]*?color:\s*var\(--md-code-text\)/.test(styles),
+  ],
+  [
+    'fullscreen toolbar and run output stay on the code surface',
+    /\.md-editable-block\.is-fullscreen \.md-editable-toolbar\s*\{[\s\S]*?background:[\s\S]*?var\(--md-code-bg\)/.test(styles)
+      && /\.md-editable-block\.is-fullscreen \.md-editable-action:hover[\s\S]*?color:\s*var\(--md-code-text\)/.test(styles)
+      && /\.md-editable-block\.is-fullscreen \.md-run-output\s*\{[\s\S]*?var\(--md-code-bg\)/.test(styles),
+  ],
+  [
     'fullscreen covers the viewport with a stable stacking context',
     /\.md-editable-block\.is-fullscreen\s*\{[\s\S]*?position:\s*fixed[\s\S]*?inset:\s*0[\s\S]*?width:\s*100vw[\s\S]*?height:\s*100dvh[\s\S]*?z-index:\s*1100/.test(styles),
   ],
