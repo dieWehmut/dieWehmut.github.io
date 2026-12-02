@@ -1,4 +1,5 @@
 import type * as Monaco from 'monaco-editor/esm/vs/editor/editor.api.js'
+import { DSP_COMPLETIONS } from './monacoDspCompletions.mjs'
 
 import EditorWorker from 'monaco-editor/esm/vs/editor/editor.worker?worker'
 import JsonWorker from 'monaco-editor/esm/vs/language/json/json.worker?worker'
@@ -114,6 +115,7 @@ const LANGUAGE_ALIASES: Record<string, string> = {
   kt: 'kotlin',
   swift: 'swift',
   dart: 'dart',
+  dsp: 'octave',
   elixir: 'elixir',
   ex: 'elixir',
   erlang: 'erlang',
@@ -823,6 +825,7 @@ function registerSnippetCompletions(monaco: MonacoModule) {
     ],
     octave: [
       snippet('disp', 'disp("$0");', 'Octave output'),
+      ...DSP_COMPLETIONS.map(({ label, insertText, detail }) => snippet(label, insertText, detail)),
     ],
   }
 

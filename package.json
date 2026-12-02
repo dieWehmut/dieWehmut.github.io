@@ -22,6 +22,7 @@
     "test:capture-gallery": "node scripts/test-capture-gallery.mjs",
     "test:markdown-fullscreen": "node scripts/test-markdown-fullscreen.mjs",
     "test:cursor-mode": "node scripts/test-cursor-mode.mjs",
+    "test:monaco-dsp": "node --test scripts/test-monaco-dsp-completions.mjs",
     "test:pdf-rendering": "node scripts/test-pdf-rendering.mjs",
     "test:pdf-math-errors": "node scripts/test-pdf-math-errors.mjs",
     "test:pdf-toc-anchor": "node scripts/test-pdf-toc-anchor.mjs",
