@@ -8,6 +8,7 @@ const pointer = fs.readFileSync(path.join(root, 'src', 'styles', 'cursor', 'poin
 const sakura = fs.readFileSync(path.join(root, 'src', 'styles', 'animation', 'sakura', 'index.scss'), 'utf8')
 const input = fs.readFileSync(path.join(root, 'src', 'styles', 'cursor', 'input', 'index.scss'), 'utf8')
 const theme = fs.readFileSync(path.join(root, 'src', 'data', 'site', 'theme.ts'), 'utf8')
+const markdown = fs.readFileSync(path.join(root, 'src', 'utils', 'markdown.ts'), 'utf8')
 const exportButton = fs.readFileSync(path.join(root, 'src', 'components', 'content', 'ArticleExportButton.vue'), 'utf8')
 
 const checks = [
@@ -29,13 +30,21 @@ const checks = [
   ],
   [
     'dynamic mode alone maps default and pointer cursors to heart assets',
-    /html\.dynamic-background-enabled[^{]*\{[\s\S]*?--cursor-default:\s*var\(--cursor-heart\)/.test(defaults)
-      && /html\.dynamic-background-enabled[^{]*\{[\s\S]*?--cursor-pointer:\s*var\(--cursor-heart-pointer\)/.test(pointer)
+    /html\.dynamic-background-enabled:not\(\.pointer-effects-suspended\)[^{]*\{[\s\S]*?--cursor-default:\s*var\(--cursor-heart\)/.test(defaults)
+      && /html\.dynamic-background-enabled:not\(\.pointer-effects-suspended\)[^{]*\{[\s\S]*?--cursor-pointer:\s*var\(--cursor-heart-pointer\)/.test(pointer)
       && /setProperty\(['"]--cursor-heart-pointer['"]/.test(theme),
   ],
   [
     'PDF preview respects the mode-aware pointer cursor',
     /\.article-export-button\s*\{[\s\S]*?cursor:\s*var\(--cursor-pointer\)/.test(exportButton),
+  ],
+  [
+    'editing suspends dynamic pointer effects without changing the saved preference',
+    /suspendPointerEffects/.test(markdown)
+      && /if \(!editing\) releaseEditorPointerEffects\(block\)/.test(markdown)
+      && /pointer-effects-suspended/.test(defaults)
+      && /pointer-effects-suspended/.test(pointer)
+      && !/suspendPointerEffects[\s\S]*localStorage\.setItem/.test(markdown),
   ],
   [
     'sakura cursor effects are limited to dynamic backgrounds',

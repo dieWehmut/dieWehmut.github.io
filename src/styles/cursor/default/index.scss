@@ -4,7 +4,7 @@
   --cursor-default: auto;
 }
 
-html.dynamic-background-enabled {
+html.dynamic-background-enabled:not(.pointer-effects-suspended) {
   --cursor-default: var(--cursor-heart);
 }
 

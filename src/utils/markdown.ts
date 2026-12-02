@@ -58,6 +58,7 @@ import {
 import { getPublicAssetUrlCandidates, resolvePublicAssetUrl, retryPublicAssetImage } from './publicAssets'
 import { runCode, type RunProgressStatus, type RunResult, type RunStatus } from './codeRunner'
 import { ensureGiscusLogin, getGiscusAuthState } from './giscusAuth'
+import { suspendPointerEffects } from '../composables/useBackgroundPreference'
 import type { MarkdownMonacoEditor } from './monacoMarkdownEditor'
 import {
   decodeHtmlEntities,
@@ -1619,6 +1620,12 @@ export function bindMarkdownInteractions(root: ParentNode | null | undefined): (
   let fullscreenBlock: HTMLElement | null = null
   let bodyOverflowBeforeFullscreen = ''
   let scrollYBeforeFullscreen = 0
+  const pointerEffectReleases = new Map<HTMLElement, () => void>()
+
+  const releaseEditorPointerEffects = (block: HTMLElement) => {
+    pointerEffectReleases.get(block)?.()
+    pointerEffectReleases.delete(block)
+  }
   const ownerDocument = root instanceof Document ? root : root.ownerDocument
 
   if (ownerDocument) {
@@ -1944,6 +1951,11 @@ export function bindMarkdownInteractions(root: ParentNode | null | undefined): (
     const editButton = block.querySelector<HTMLButtonElement>('[data-md-action="edit"]')
     const language = block.dataset.mdLang || block.dataset.mdRunner || ''
     const editToken = bumpEditToken(block)
+
+    if (!editing) releaseEditorPointerEffects(block)
+    if (editing && !pointerEffectReleases.has(block)) {
+      pointerEffectReleases.set(block, suspendPointerEffects())
+    }
 
     block.classList.toggle('is-editing', editing)
     editorHost.hidden = !editing
@@ -2529,6 +2541,8 @@ export function bindMarkdownInteractions(root: ParentNode | null | undefined): (
       ownerDocument?.defaultView?.speechSynthesis?.cancel()
       resetSpeechState()
     }
+    pointerEffectReleases.forEach((release) => release())
+    pointerEffectReleases.clear()
     cleanupHandlers.forEach((cleanupHandler) => cleanupHandler())
     activeMonacoEditors.forEach((editor) => editor.dispose())
     activeMonacoEditors.clear()

@@ -23,7 +23,7 @@ import { siteColorSchemes } from '../../data/site/theme'
 import { useMotionPreferences } from '../../composables/useMotionPreferences'
 import { useColorSchemePreference } from '../../composables/useColorSchemePreference'
 import { useThemePreference } from '../../composables/useThemePreference'
-import { useBackgroundPreference } from '../../composables/useBackgroundPreference'
+import { pointerEffectsSuspended, useBackgroundPreference } from '../../composables/useBackgroundPreference'
 import { useDisplayModePreference } from '../../composables/useDisplayModePreference'
 import { POINTER_EFFECTS_RESET_EVENT } from '../../utils/pointerEffects'
 
@@ -37,12 +37,12 @@ const { dynamicBackgroundEnabled } = useBackgroundPreference()
 const { isConsole } = useDisplayModePreference()
 
 const pointerEffectsEnabled = computed(
-  () => canUsePointerEffects.value && dynamicBackgroundEnabled.value && !isConsole.value,
+  () => canUsePointerEffects.value && dynamicBackgroundEnabled.value && !pointerEffectsSuspended.value && !isConsole.value,
 )
 
 // 点环、流线与爱心指针都只属于「动态背景」这一档效果。
 const ringVisible = computed(
-  () => visible.value && canUsePointerEffects.value && dynamicBackgroundEnabled.value && !isConsole.value,
+  () => visible.value && pointerEffectsEnabled.value,
 )
 
 // ── 弹性点环（仿 cnblogs type:12 / mouseType3）─────────────────────────────
@@ -391,7 +391,7 @@ function syncPointerEffects() {
   bindEvents()
 }
 
-watch(pointerEffectsEnabled, syncPointerEffects, { immediate: true })
+watch(pointerEffectsEnabled, syncPointerEffects, { immediate: true, flush: 'sync' })
 
 // 点环随「爱心可见 + 动态背景开启」启停
 watch(ringVisible, (v) => {

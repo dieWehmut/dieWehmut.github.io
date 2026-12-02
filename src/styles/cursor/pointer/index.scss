@@ -3,7 +3,7 @@
   --cursor-pointer: pointer;
 }
 
-html.dynamic-background-enabled {
+html.dynamic-background-enabled:not(.pointer-effects-suspended) {
   --cursor-pointer: var(--cursor-heart-pointer);
 }
 
@@ -15,16 +15,16 @@ button, a, a[href], input[type="button"], input[type="submit"], .clickable,
 /* Component-scoped styles often declare `cursor: pointer` with greater
    specificity. Dynamic mode owns the native pointer too, so keep the heart on
    every ordinary click target without affecting text-editing controls. */
-html.dynamic-background-enabled button,
-html.dynamic-background-enabled a,
-html.dynamic-background-enabled a[href],
-html.dynamic-background-enabled input[type="button"],
-html.dynamic-background-enabled input[type="submit"],
-html.dynamic-background-enabled .clickable,
-html.dynamic-background-enabled [role="button"],
-html.dynamic-background-enabled label,
-html.dynamic-background-enabled select,
-html.dynamic-background-enabled summary {
+html.dynamic-background-enabled:not(.pointer-effects-suspended) button,
+html.dynamic-background-enabled:not(.pointer-effects-suspended) a,
+html.dynamic-background-enabled:not(.pointer-effects-suspended) a[href],
+html.dynamic-background-enabled:not(.pointer-effects-suspended) input[type="button"],
+html.dynamic-background-enabled:not(.pointer-effects-suspended) input[type="submit"],
+html.dynamic-background-enabled:not(.pointer-effects-suspended) .clickable,
+html.dynamic-background-enabled:not(.pointer-effects-suspended) [role="button"],
+html.dynamic-background-enabled:not(.pointer-effects-suspended) label,
+html.dynamic-background-enabled:not(.pointer-effects-suspended) select,
+html.dynamic-background-enabled:not(.pointer-effects-suspended) summary {
   cursor: var(--cursor-pointer) !important;
 }
 
