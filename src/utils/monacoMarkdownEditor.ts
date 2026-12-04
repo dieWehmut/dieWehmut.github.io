@@ -299,7 +299,10 @@ async function loadMonaco(): Promise<MonacoModule> {
   if (!monacoPromise) {
     configureWorkers()
     monacoPromise = (async () => {
-      const monaco = await import('monaco-editor/esm/vs/editor/editor.api.js')
+      const [monaco] = await Promise.all([
+        import('monaco-editor/esm/vs/editor/editor.api.js'),
+        import('monaco-editor/esm/vs/editor/contrib/suggest/browser/suggestController.js'),
+      ])
       defineThemes(monaco)
       registerExtraLanguages(monaco)
       registerSnippetCompletions(monaco)

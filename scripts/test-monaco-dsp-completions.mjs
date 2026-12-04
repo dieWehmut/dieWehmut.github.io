@@ -23,3 +23,7 @@ test('Octave completion provider includes the DSP function table', () => {
   assert.match(octaveBlock, /DSP_COMPLETIONS\.map/)
   assert.match(octaveBlock, /snippet\('disp'/)
 })
+
+test('the lazy Monaco loader loads the suggestion controller', () => {
+  assert.match(editorSource, /import\('monaco-editor\/esm\/vs\/editor\/contrib\/suggest\/browser\/suggestController\.js'\)/)
+})
