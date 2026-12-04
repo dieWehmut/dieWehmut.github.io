@@ -97,7 +97,9 @@
     "summary": {
       "endpoints": "{count} 個服務端點",
       "online": "{count} 線上",
-      "offline": "{count} 離線"
+      "offline": "{count} 離線",
+      "checking": "{count} 檢測中",
+      "unavailable": "{count} 待確認"
     }
   },
   "capture": {

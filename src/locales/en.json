@@ -94,7 +94,9 @@
     "summary": {
       "endpoints": "{count} service endpoints",
       "online": "{count} online",
-      "offline": "{count} offline"
+      "offline": "{count} offline",
+      "checking": "{count} checking",
+      "unavailable": "{count} unverified"
     }
   },
   "capture": {

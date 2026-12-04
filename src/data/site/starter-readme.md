@@ -317,7 +317,7 @@ pnpm preview
 
 ## Infra 页面探测
 
-Infra 页面只把最终 HTTP 状态精确为 `200` 的服务显示为 online；`201`、`204`、重定向、错误状态和网络异常全部显示为 offline。
+Infra 探测会跟随重定向。上游最终 HTTP 状态为 `2xx`、`401`、`403` 或 `429` 时显示 `Online`，收到 `404` 或 `5xx` 等明确的失败响应时显示 `Offline`。CORS、DNS、TLS 或超时可能导致本轮探测无法判定。
 
 生产环境如果目标服务没有允许 GitHub Pages 来源的 CORS 响应，请配置公开的探测代理：
 
@@ -325,9 +325,11 @@ Infra 页面只把最终 HTTP 状态精确为 `200` 的服务显示为 online；
 VITE_INFRA_PROBE_URL: ${{ vars.VITE_INFRA_PROBE_URL || secrets.API_PROXY_BASE }}
 ```
 
-代理需要提供 `GET /api/ping?url=<encoded-target>`，仅在上游最终状态为 `200` 时返回 HTTP `200` 和 `{ "online": true }`。代理必须允许部署站点的无凭据跨域请求，并限制上游主机白名单，避免变成 SSRF/open proxy。`VITE_INFRA_PROBE_URL` 会被嵌入公开的前端构建产物，不能放置密钥。
+代理需要提供 `GET /api/ping?url=<encoded-target>`。上游有明确结果时，代理以 HTTP `200` 返回 `{ "online": true }` 或 `{ "online": false }`。探测无法得出结果时，代理可返回错误状态或省略布尔结果，浏览器会尝试直连。代理必须允许部署站点的无凭据跨域请求，并限制上游主机白名单，避免变成 SSRF/open proxy。`VITE_INFRA_PROBE_URL` 会被嵌入公开的前端构建产物，不能放置密钥。
 
-Pages 构建会从 `src/data/site/infra.ts` 生成 `public/infra-status.json`。GitHub Actions 服务端按最终 HTTP 状态探测并写入快照，前端优先读取同源快照，代理不可用时再回退到代理或浏览器直连。工作流每 15 分钟运行一次；手动运行 `pnpm infra:status:sync` 可刷新快照。不支持 CORS 且没有可用快照或代理的目标仍会显示 offline。
+Pages 构建从 `src/data/site/infra.ts` 中读取 URL，在 GitHub Actions 上探测并生成 `public/infra-status.json`。浏览器优先读取同源快照。工作流配置为每 15 分钟触发一次，手动运行 `pnpm infra:status:sync` 可在本地刷新快照。
+
+生成时间在 45 分钟以内的 `Online` 快照结果可直接用于首屏。较旧、缺失或显示 `Offline` 的结果会重新探测。实时探测未能确认时，页面使用最近 45 分钟内有明确 HTTP 结果的快照。更旧的记录显示为 `Last online` 或 `Last offline` 并标注快照时间，无记录时显示 `Unavailable`。首次检测中显示 `Checking`，没有配置 URL 的条目显示 `Local`。
 
 ## 自定义建议
 

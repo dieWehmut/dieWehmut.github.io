@@ -1,10 +1,15 @@
 <template>
   <section class="infra-view page-surface" :class="{ 'has-outer-ring': hasOuterRing }">
     <PageHeading class="infra-heading" title="Infra" :icon="Cpu" />
+    <p v-if="snapshotSummary" class="infra-snapshot-note" :class="{ 'is-stale': snapshotMeta.stale }" role="status">
+      {{ snapshotSummary }}
+    </p>
       <div v-if="isConsole" class="console-infra" aria-label="Infrastructure status">
         <header class="console-infra__summary">
           <strong>{{ onlineCount }} online</strong>
           <strong :class="{ 'has-errors': offlineCount > 0 }">{{ offlineCount }} offline</strong>
+          <span v-if="checkingCount">{{ checkingCount }} checking</span>
+          <span v-if="unavailableCount">{{ unavailableCount }} unavailable</span>
           <span>{{ totalCount }} endpoints</span>
         </header>
         <div class="console-infra__list" role="list">
@@ -18,7 +23,7 @@
             :rel="item.url ? 'noopener noreferrer' : undefined"
             role="listitem"
           >
-            <span class="console-infra__state" :class="statusClass(item.url)">{{ statusLabel(item.url) }}</span>
+            <span class="console-infra__state" :class="statusClass(item.url)" :title="statusTitle(item.url)">{{ statusLabel(item.url) }}</span>
             <strong>{{ item.name }}</strong>
             <time v-if="item.date" :datetime="item.date">{{ formatDate(item.date) }}</time>
             <code>{{ item.url || 'local / unavailable' }}</code>
@@ -41,6 +46,8 @@
             <div class="infra-core__counts">
               <span>{{ t('infra.summary.online', { count: onlineCount }) }}</span>
               <span class="infra-core__counts--offline">{{ t('infra.summary.offline', { count: offlineCount }) }}</span>
+              <span v-if="checkingCount">{{ t('infra.summary.checking', { count: checkingCount }) }}</span>
+              <span v-if="unavailableCount">{{ t('infra.summary.unavailable', { count: unavailableCount }) }}</span>
             </div>
           </div>
         </div>
@@ -92,7 +99,7 @@
                     <el-icon class="infra-node__date-icon"><Calendar /></el-icon>
                     {{ formatDate(point.item.date) }}
                   </time>
-                  <em v-if="statusLabel(point.item.url)" :class="statusClass(point.item.url)">
+                  <em v-if="statusLabel(point.item.url)" :class="statusClass(point.item.url)" :title="statusTitle(point.item.url)">
                     {{ statusLabel(point.item.url) }}
                   </em>
                 </span>
@@ -128,7 +135,7 @@
                   {{ formatDate(item.date) }}
                 </time>
               </div>
-              <p v-if="statusLabel(item.url)" :class="statusClass(item.url)">
+              <p v-if="statusLabel(item.url)" :class="statusClass(item.url)" :title="statusTitle(item.url)">
                 {{ statusLabel(item.url) }}
               </p>
             </div>
@@ -147,12 +154,12 @@
 </template>
 
 <script setup>
-import { computed, onBeforeUnmount, onMounted, watch } from 'vue'
+import { computed, onBeforeUnmount, onMounted, ref, watch } from 'vue'
 import { useI18n } from 'vue-i18n'
 import { Cpu, Calendar } from '@element-plus/icons-vue'
 import PageHeading from '../components/content/PageHeading.vue'
 import { infra } from '../data/site/infra.ts'
-import { useUrlStatus } from '../composables/useUrlStatus'
+import { isProbeableUrl, useUrlStatus } from '../composables/useUrlStatus'
 import { hiddenCardCount, limitCardGroup, overflowCountForItem } from '../utils/cardGroups'
 import { useDisplayModePreference } from '../composables/useDisplayModePreference'
 const { t } = useI18n()
@@ -188,10 +195,12 @@ const serviceItems = computed(() =>
 const visibleServiceItems = computed(() => limitCardGroup(serviceItems.value))
 const serviceItemsHiddenCount = computed(() => hiddenCardCount(serviceItems.value))
 
-const { statusMap, checkUrls } = useUrlStatus()
+const { statusMap, snapshotMeta, checkUrls } = useUrlStatus()
+const nowMs = ref(Date.now())
 
-const totalCount = computed(() => serviceItems.value.length)
-const hasOuterRing = computed(() => totalCount.value > INNER_RING_LIMIT)
+const probeableServiceItems = computed(() => serviceItems.value.filter((item) => isProbeableUrl(item.url)))
+const totalCount = computed(() => probeableServiceItems.value.length)
+const hasOuterRing = computed(() => serviceItems.value.length > INNER_RING_LIMIT)
 
 const servicePoints = computed(() => {
   const items = serviceItems.value
@@ -255,14 +264,14 @@ function outerRingAngle(ringIndex, outerCount) {
 
 watch(
   serviceItems,
-  (items) => {
-    refreshStatuses(items, true)
-  },
+  (items) => refreshStatuses(items),
   { immediate: true }
 )
 
 onMounted(() => {
+  nowMs.value = Date.now()
   refreshTimer = window.setInterval(() => {
+    nowMs.value = Date.now()
     refreshStatuses(serviceItems.value, true)
   }, STATUS_REFRESH_INTERVAL_MS)
   syncSideTicker(isConsole.value)
@@ -292,7 +301,24 @@ const onlineCount = computed(() => {
   return serviceItems.value.filter((item) => normalizedStatus(item.url) === 'online').length
 })
 
-const offlineCount = computed(() => totalCount.value - onlineCount.value)
+const checkingCount = computed(() => {
+  return serviceItems.value.filter((item) => normalizedStatus(item.url) === 'checking').length
+})
+
+const unavailableCount = computed(() => {
+  return serviceItems.value.filter((item) => normalizedStatus(item.url) === 'unavailable').length
+})
+
+const offlineCount = computed(() => {
+  return totalCount.value - onlineCount.value - checkingCount.value - unavailableCount.value
+})
+
+const snapshotSummary = computed(() => {
+  if (!snapshotMeta.loaded) return ''
+  if (!snapshotMeta.generatedAt) return 'Live checks only · no status snapshot available'
+  const age = formatSnapshotAge(snapshotMeta.generatedAt)
+  return `Status snapshot ${age}${snapshotMeta.stale ? ' · stale' : ''}`
+})
 
 function infraIconSrc(item, index = 0) {
   return item.icon ? infraAsset(item.icon) : rings[index % rings.length]
@@ -305,7 +331,7 @@ function infraKeyClass(item) {
 function refreshStatuses(items, force = false) {
   const urls = items
     .map((item) => item.url)
-    .filter(Boolean)
+    .filter(isProbeableUrl)
   if (urls.length) checkUrls(urls, { force })
 }
 
@@ -355,17 +381,45 @@ function formatDate(dateStr) {
   return `${d.getFullYear()}-${m}-${day}`
 }
 
+function formatSnapshotAge(generatedAt) {
+  const ageMs = Math.max(0, nowMs.value - generatedAt)
+  const minutes = Math.floor(ageMs / 60_000)
+  if (minutes < 1) return 'just now'
+  if (minutes < 60) return `${minutes} min ago`
+  const hours = Math.floor(minutes / 60)
+  if (hours < 24) return `${hours} hr ago`
+  return `${Math.floor(hours / 24)} days ago`
+}
+
 function normalizedStatus(url) {
-  if (!url) return 'offline'
-  return statusMap[url]?.status === 'online' ? 'online' : 'offline'
+  if (!isProbeableUrl(url)) return 'local'
+  const status = statusMap[url]?.status
+  if (!status || status === 'checking') return 'checking'
+  return status === 'unknown' ? 'unavailable' : status
 }
 
 function statusLabel(url) {
-  return normalizedStatus(url) === 'online' ? 'Online' : 'Offline'
+  const status = normalizedStatus(url)
+  if (status === 'local') return 'Local'
+  if (status === 'checking') return 'Checking'
+  if (status === 'unavailable') {
+    const lastStatus = statusMap[url]?.snapshot?.status
+    return lastStatus ? `Last ${lastStatus}` : 'Unavailable'
+  }
+  return status === 'online' ? 'Online' : 'Offline'
 }
 
 function statusClass(url) {
   return `is-${normalizedStatus(url)}`
+}
+
+function statusTitle(url) {
+  const snapshot = statusMap[url]?.snapshot
+  if (!snapshot) return ''
+  const age = formatSnapshotAge(snapshot.generatedAt)
+  return statusMap[url].status === 'unknown'
+    ? `Live check unavailable · last ${snapshot.status} ${age}`
+    : `Status snapshot ${age}`
 }
 
 function isInteractiveTarget(target) {
@@ -383,6 +437,16 @@ function serviceOverflowCount(item) {
 </script>
 
 <style scoped>
+.infra-snapshot-note {
+  margin: -8px 0 14px;
+  color: var(--site-muted);
+  font-size: 0.78rem;
+}
+
+.infra-snapshot-note.is-stale {
+  color: #d8a83a;
+}
+
 .console-infra {
   display: grid;
   gap: 10px;
@@ -469,6 +533,18 @@ a.console-infra__row:focus-visible {
 
 .console-infra__state.is-offline {
   color: #ef6a6a;
+}
+
+.console-infra__state.is-checking {
+  color: #d8a83a;
+}
+
+.console-infra__state.is-unavailable {
+  color: var(--console-dim, var(--site-muted));
+}
+
+.console-infra__state.is-local {
+  color: var(--console-dim, var(--site-muted));
 }
 
 @media (max-width: 1100px) {
@@ -832,6 +908,15 @@ a.console-infra__row:focus-visible {
   color: #ff5555;
 }
 
+.infra-node__text em.is-checking {
+  color: #e0b44c;
+}
+
+.infra-node__text em.is-unavailable,
+.infra-node__text em.is-local {
+  color: var(--site-muted);
+}
+
 @keyframes orb-spin {
   from { transform: rotate(0deg); }
   to { transform: rotate(360deg); }
@@ -1064,6 +1149,15 @@ a.console-infra__row:focus-visible {
 .infra-mobile-item p.is-offline,
 .infra-mobile-item p.is-error {
   color: #ff5555;
+}
+
+.infra-mobile-item p.is-checking {
+  color: #e0b44c;
+}
+
+.infra-mobile-item p.is-unavailable,
+.infra-mobile-item p.is-local {
+  color: var(--site-muted);
 }
 
 .infra-mobile-item > a {

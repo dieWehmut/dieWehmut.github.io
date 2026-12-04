@@ -94,7 +94,9 @@
     "summary": {
       "endpoints": "{count} 个服务端点",
       "online": "{count} 在线",
-      "offline": "{count} 离线"
+      "offline": "{count} 离线",
+      "checking": "{count} 检测中",
+      "unavailable": "{count} 待确认"
     }
   },
   "capture": {

@@ -72,6 +72,11 @@ const legacyMatches = walk(output).filter((file) => {
 const rootReadme = fs.readFileSync(path.join(output, 'README.md'), 'utf8')
 const translatedReadmeSources = ['README.en.md', 'README.ja.md', 'README.zh-TW.md']
   .map((file) => fs.readFileSync(path.join(output, 'docs', file), 'utf8'))
+const infraReadmeTokens = [
+  'VITE_INFRA_PROBE_URL', '/api/ping', 'HTTP', '`200`', '`2xx`', '`401`', '`403`', '`429`',
+  '"online": false', '`Unavailable`', 'SSRF', 'infra-status.json',
+]
+const documentsInfraProbe = (source) => infraReadmeTokens.every((token) => source.includes(token))
 const developmentLog = fs.readFileSync(path.join(docsRoot, 'posts/development-log.md'), 'utf8')
 const deployWorkflow = fs.readFileSync(path.join(output, '.github/workflows/deploy.yml'), 'utf8')
 const { prepareTemplate } = await import(prepareModuleUrl)
@@ -150,9 +155,9 @@ const checks = [
   ['template deploy refreshes the Infra snapshot', /schedule:\s*\r?\n\s*- cron:/.test(deployWorkflow) && deployWorkflow.includes('pnpm run build')],
   ['template package generates the Infra snapshot', packageJson.scripts?.['infra:status:sync'] === 'node scripts/generate-infra-status.mjs' && packageJson.scripts?.build?.includes('infra:status:sync')],
   ['template README exported', rootReadme.includes('Vorlage') && rootReadme.includes('https://github.com/dieWehmut/Vorlage')],
-  ['README documents automatic Pages base and Infra probe', rootReadme.includes('GITHUB_REPOSITORY') && rootReadme.includes('BASE_PATH') && rootReadme.includes('VITE_INFRA_PROBE_URL') && rootReadme.includes('HTTP') && rootReadme.includes('`200`') && rootReadme.includes('SSRF') && rootReadme.includes('infra-status.json') && !rootReadme.includes("const base = '/Vorlage/'")],
+  ['README documents automatic Pages base and Infra probe', rootReadme.includes('GITHUB_REPOSITORY') && rootReadme.includes('BASE_PATH') && documentsInfraProbe(rootReadme) && !rootReadme.includes("const base = '/Vorlage/'")],
   ['translated READMEs exported', ['README.en.md', 'README.ja.md', 'README.zh-TW.md'].every((file) => fs.existsSync(path.join(output, 'docs', file)))],
-  ['translated READMEs document Infra probe', translatedReadmeSources.every((source) => source.includes('VITE_INFRA_PROBE_URL') && source.includes('HTTP') && source.includes('`200`') && source.includes('SSRF') && source.includes('infra-status.json'))],
+  ['translated READMEs document Infra probe', translatedReadmeSources.every(documentsInfraProbe)],
   ['starter README sources removed', !walk(path.join(output, 'src/data/site')).some((file) => path.basename(file).startsWith('starter-readme'))],
   ['legacy template identity removed', legacyMatches.length === 0],
   ['generated template files are not ignored', gitInit.status === 0 && ignoredProbe.status === 1 && ignoredProbe.stdout === '' && ignoredProbe.stderr === ''],

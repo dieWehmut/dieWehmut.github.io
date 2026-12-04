@@ -90,7 +90,7 @@ pnpm preview
 
 ## Infra 状態の確認
 
-Infra ページは、上流の最終 HTTP ステータスが正確に `200` の場合だけ online と表示します。`201`、`204`、リダイレクト、エラー、ネットワーク失敗はすべて offline です。
+Infra の確認ではリダイレクトをたどります。上流の最終 HTTP ステータスが `2xx`、`401`、`403`、`429` の場合は `Online`、`404` や `5xx` などの明確なエラー応答の場合は `Offline` と表示します。CORS、DNS、TLS、タイムアウトなどで判定できない場合があります。
 
 本番サービスがブラウザーから読める CORS ヘッダーを返さない場合は、Pages ワークフローに公開プローブプロキシを設定してください。
 
@@ -98,9 +98,11 @@ Infra ページは、上流の最終 HTTP ステータスが正確に `200` の�
 VITE_INFRA_PROBE_URL: ${{ vars.VITE_INFRA_PROBE_URL || secrets.API_PROXY_BASE }}
 ```
 
-プロキシは `GET /api/ping?url=<encoded-target>` を提供し、上流の最終応答が HTTP `200` の場合だけ HTTP `200` と `{ "online": true }` を返す必要があります。デプロイ先からの認証なし CORS を許可し、SSRF/open proxy にならないよう上流ホストの許可リストを適用してください。`VITE_INFRA_PROBE_URL` は公開ブラウザー JavaScript に埋め込まれるため、認証情報を含めてはいけません。
+プロキシは `GET /api/ping?url=<encoded-target>` を提供します。判定が確定した場合は、HTTP `200` と `{ "online": true }` または `{ "online": false }` を返します。判定できず、エラー応答を返すか真偽値を省略した場合は、ブラウザーが直接確認を試みます。デプロイ先からの認証なし CORS を許可し、SSRF/open proxy にならないよう上流ホストの許可リストを適用してください。`VITE_INFRA_PROBE_URL` は公開ブラウザー JavaScript に埋め込まれるため、認証情報を含めてはいけません。
 
-Pages ビルドは `src/data/site/infra.ts` から `public/infra-status.json` も生成します。GitHub Actions が上流の最終 HTTP ステータスをサーバー側で確認してスナップショットを書き込み、ブラウザーは同一オリジンのスナップショットを優先してからプロキシまたは直接確認へフォールバックします。ワークフローは 15 分ごとに実行され、`pnpm infra:status:sync` で手動更新できます。利用可能なスナップショットやプロキシがなく CORS で遮断された対象は offline のままです。
+Pages のビルドでは、GitHub Actions が `src/data/site/infra.ts` の URL を確認し、`public/infra-status.json` を生成します。ブラウザーは同一オリジンのスナップショットを先に読み込みます。ワークフローは 15 分ごとに実行するよう設定されています。ローカルのスナップショットは `pnpm infra:status:sync` で手動更新できます。
+
+生成から 45 分以内のスナップショットの `Online` はすぐに表示できます。古い結果、結果がない項目、`Offline` の項目は再確認します。再確認で判定できない場合は、直近 45 分間に記録された HTTP の結果を使用します。それより古い結果は経過時間とともに `Last online` または `Last offline` と表示します。過去の結果がない場合は `Unavailable` と表示します。初回の確認中は `Checking`、URL が未設定の項目は `Local` と表示します。
 
 ## License
 

@@ -6,6 +6,7 @@ import { defineConfig, type Plugin, type PreviewServer, type ViteDevServer } fro
 import vue from '@vitejs/plugin-vue'
 import tailwindcss from '@tailwindcss/vite'
 import { siteConfig } from './src/data/site/config'
+import { probeInfraUrl } from './scripts/infra-status-snapshot.mjs'
 import {
   collectMarkdownImageReferences,
   flattenDocumentAssetPath,
@@ -694,25 +695,12 @@ function pingProxy(): Plugin {
           return
         }
 
-        const ctrl = new AbortController()
-        const timer = setTimeout(() => ctrl.abort(), 4000)
-        try {
-          const upstream = await fetch(url, {
-            signal: ctrl.signal,
-            redirect: 'manual',
-          })
-          const online = upstream.status === 200
-          try {
-            await upstream.body?.cancel()
-          } catch {
-            // The status code is still valid if response body cleanup fails.
-          }
-          writeJson(res, { online })
-        } catch {
-          writeJson(res, { online: false })
-        } finally {
-          clearTimeout(timer)
+        const status = await probeInfraUrl(url, { allowLocal: true, timeoutMs: 9_000 })
+        if (status === 'unknown') {
+          writeJson(res, { error: 'Unable to determine upstream status' }, 502)
+          return
         }
+        writeJson(res, { online: status === 'online' })
       })
     },
   }

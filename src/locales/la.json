@@ -97,7 +97,9 @@
     "summary": {
       "endpoints": "{count} puncta servitii",
       "online": "{count} coniuncta",
-      "offline": "{count} seiuncta"
+      "offline": "{count} seiuncta",
+      "checking": "{count} explorantur",
+      "unavailable": "{count} incerta"
     }
   },
   "capture": {

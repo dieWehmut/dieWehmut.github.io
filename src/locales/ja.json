@@ -97,7 +97,9 @@
     "summary": {
       "endpoints": "{count} サービスエンドポイント",
       "online": "{count} オンライン",
-      "offline": "{count} オフライン"
+      "offline": "{count} オフライン",
+      "checking": "{count} 確認中",
+      "unavailable": "{count} 未確認"
     }
   },
   "capture": {

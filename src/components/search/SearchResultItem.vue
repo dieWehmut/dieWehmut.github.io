@@ -33,7 +33,7 @@
             <el-icon class="search-result-infra__date-icon"><Calendar /></el-icon>
             {{ formatDate(infraEntry.date) }}
           </time>
-          <span class="search-result-infra__status" :class="statusClass(infraEntry.url)">
+          <span class="search-result-infra__status" :class="statusClass(infraEntry.url)" :title="statusTitle(infraEntry.url)">
             {{ statusLabel(infraEntry.url) }}
           </span>
         </div>
@@ -108,7 +108,7 @@ import { infra } from '../../data/site/infra'
 import { getCaptureAssetById } from '../../data/capture'
 import { formatTimelineDate } from '../../utils/date'
 import { retryPublicAssetImage } from '../../utils/publicAssets'
-import { useUrlStatus } from '../../composables/useUrlStatus'
+import { isProbeableUrl, useUrlStatus } from '../../composables/useUrlStatus'
 import FeedEntryCard from '../content/FeedEntryCard.vue'
 import FriendCard from '../content/FriendCard.vue'
 import MarkdownPreview from '../content/MarkdownPreview.vue'
@@ -209,16 +209,35 @@ function openInternal(url: string, event?: MouseEvent | KeyboardEvent) {
 }
 
 function normalizedStatus(url: string | undefined) {
-  if (!url) return 'offline'
-  return statusMap[url]?.status === 'online' ? 'online' : 'offline'
+  if (!isProbeableUrl(url)) return 'local'
+  const status = statusMap[url]?.status
+  if (!status || status === 'checking') return 'checking'
+  return status === 'unknown' ? 'unavailable' : status
 }
 
 function statusLabel(url: string | undefined) {
-  return normalizedStatus(url) === 'online' ? 'Online' : 'Offline'
+  const status = normalizedStatus(url)
+  if (status === 'local') return 'Local'
+  if (status === 'checking') return 'Checking'
+  if (status === 'unavailable') {
+    const lastStatus = url && statusMap[url]?.snapshot?.status
+    return lastStatus ? `Last ${lastStatus}` : 'Unavailable'
+  }
+  return status === 'online' ? 'Online' : 'Offline'
 }
 
 function statusClass(url: string | undefined) {
   return `is-${normalizedStatus(url)}`
+}
+
+function statusTitle(url: string | undefined) {
+  if (!url) return ''
+  const snapshot = statusMap[url]?.snapshot
+  if (!snapshot) return ''
+  const generatedAt = new Date(snapshot.generatedAt).toLocaleString()
+  return statusMap[url].status === 'unknown'
+    ? `Live check unavailable · last ${snapshot.status} · ${generatedAt}`
+    : `Status snapshot ${generatedAt}`
 }
 </script>
 
@@ -327,6 +346,15 @@ function statusClass(url: string | undefined) {
 
 .search-result-infra__status.is-offline {
   color: #ff7878;
+}
+
+.search-result-infra__status.is-checking {
+  color: #d8a83a;
+}
+
+.search-result-infra__status.is-unavailable,
+.search-result-infra__status.is-local {
+  color: var(--site-muted);
 }
 
 .search-result-infra p {

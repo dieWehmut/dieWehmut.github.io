@@ -1,8 +1,10 @@
 import fs from 'node:fs'
-import path from 'node:path'
 import os from 'node:os'
-import { fileURLToPath } from 'node:url'
+import path from 'node:path'
+import { isDeepStrictEqual } from 'node:util'
+import { fileURLToPath, pathToFileURL } from 'node:url'
 import ts from 'typescript'
+import { createRenderer } from 'vue'
 import {
   findForbiddenIntegrationReferences,
   listProjectFiles,
@@ -14,410 +16,483 @@ const root = requestedRoot
   ? path.resolve(requestedRoot)
   : path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..')
 const checks = []
+const reachableStatuses = [200, 201, 204, 206, 401, 403, 429]
+const offlineStatuses = [400, 404, 500, 502, 503]
+const indeterminateStatuses = [0, 101, 301, 304, 600]
+const minute = 60_000
+const snapshotPath = '/test-base/infra-status.json'
 
 function check(label, condition) {
   checks.push([label, Boolean(condition)])
 }
 
-let snapshotTools = null
-try {
-  snapshotTools = await import('./infra-status-snapshot.mjs')
-} catch {
-  snapshotTools = null
+function http(status) {
+  return { status }
 }
 
-check('build-time Infra snapshot module exists', Boolean(snapshotTools))
-if (snapshotTools) {
-  const extractedUrls = snapshotTools.extractInfraUrls(`
+function failTransport() {
+  throw new TypeError('Network request failed')
+}
+
+function snapshotResponse(generatedAt, statuses, version = 1) {
+  return Response.json({ version, generatedAt: new Date(generatedAt).toISOString(), statuses })
+}
+
+const { createInfraStatusSnapshot, probeInfraUrl, readInfraUrls } = await import(
+  pathToFileURL(path.join(root, 'scripts/infra-status-snapshot.mjs')).href,
+)
+
+const tempRoot = fs.mkdtempSync(path.join(os.tmpdir(), 'infra-status-test-'))
+try {
+  const infraPath = path.join(tempRoot, 'infra.ts')
+  fs.writeFileSync(infraPath, `
     const initialInfra = [
       { name: 'Online', url: 'https://online.example' },
       { name: 'Duplicate', url: 'https://online.example' },
-      { name: 'Offline' },
+      { name: 'Local' },
       { name: 'Created', url: \`https://created.example\` },
     ]
-  `)
+  `, 'utf8')
   check(
-    'snapshot parser extracts unique literal Infra URLs',
-    JSON.stringify(extractedUrls) === JSON.stringify([
-      'https://online.example',
-      'https://created.example',
-    ]),
+    'snapshot reader extracts unique literal URLs from the Infra source file',
+    isDeepStrictEqual(readInfraUrls(infraPath), ['https://online.example', 'https://created.example']),
   )
-
-  const probeResponses = new Map([
-    ['https://online.example', 200],
-    ['https://created.example', 201],
-    ['https://redirect.example', 301],
-  ])
-  const snapshot = await snapshotTools.createInfraStatusSnapshot(
-    [...probeResponses.keys(), 'https://failure.example'],
-    {
-      generatedAt: new Date('2026-08-21T00:00:00.000Z'),
-      timeoutMs: 100,
-      fetchImpl: async (url) => {
-        if (url === 'https://failure.example') throw new TypeError('network failure')
-        return { status: probeResponses.get(url), body: { cancel: async () => {} } }
-      },
-    },
-  )
-  check(
-    'build-time snapshot marks only exact HTTP 200 online',
-    snapshot.version === 1 &&
-      snapshot.generatedAt === '2026-08-21T00:00:00.000Z' &&
-      snapshot.statuses['https://online.example'] === 'online' &&
-      snapshot.statuses['https://created.example'] === 'offline' &&
-      snapshot.statuses['https://redirect.example'] === 'offline' &&
-      snapshot.statuses['https://failure.example'] === 'offline',
-  )
-
-  const safeProbeCalls = []
-  const guardedSnapshot = await snapshotTools.createInfraStatusSnapshot(
-    ['https://public.example', 'http://127.0.0.1:8080/metadata'],
-    {
-      fetchImpl: async (url) => {
-        safeProbeCalls.push(url)
-        return { status: 200, body: { cancel: async () => {} } }
-      },
-    },
-  )
-  check(
-    'build-time snapshot blocks private probe targets',
-    guardedSnapshot.statuses['https://public.example'] === 'online' &&
-      guardedSnapshot.statuses['http://127.0.0.1:8080/metadata'] === 'offline' &&
-      JSON.stringify(safeProbeCalls) === JSON.stringify(['https://public.example']),
-  )
-
-  const tempRoot = fs.mkdtempSync(path.join(os.tmpdir(), 'infra-status-test-'))
-  try {
-    const infraPath = path.join(tempRoot, 'infra.ts')
-    fs.writeFileSync(
-      infraPath,
-      "const initialInfra = [{ url: 'https://from-file.example' }]\n",
-      'utf8',
-    )
-    check(
-      'snapshot reader extracts URLs from an Infra source file',
-      JSON.stringify(snapshotTools.readInfraUrls(infraPath)) ===
-        JSON.stringify(['https://from-file.example']),
-    )
-    const multilinePath = path.join(tempRoot, 'multiline-infra.ts')
-    fs.writeFileSync(
-      multilinePath,
-      "const initialInfra = [{ url: `https://multiline.example` }]\n",
-      'utf8',
-    )
-    check(
-      'snapshot reader accepts template literal URLs',
-      JSON.stringify(snapshotTools.readInfraUrls(multilinePath)) ===
-        JSON.stringify(['https://multiline.example']),
-    )
-  } finally {
-    fs.rmSync(tempRoot, { recursive: true, force: true })
-  }
+} finally {
+  fs.rmSync(tempRoot, { recursive: true, force: true })
 }
 
-async function loadTypeScriptModule(relativePath) {
-  const filePath = path.join(root, relativePath)
-  if (!fs.existsSync(filePath)) return null
-  const source = fs.readFileSync(filePath, 'utf8')
-  const { outputText } = ts.transpileModule(source, {
-    compilerOptions: {
-      target: ts.ScriptTarget.ES2022,
-      module: ts.ModuleKind.ESNext,
+const probeResponses = new Map(
+  [...reachableStatuses, ...offlineStatuses, ...indeterminateStatuses].map((status) => [
+    'https://status.example/' + status,
+    status,
+  ]),
+)
+const generatedAt = '2026-08-21T00:00:00.000Z'
+const serverSnapshot = await createInfraStatusSnapshot(
+  [...probeResponses.keys(), 'https://timeout.example', 'https://network-failure.example'],
+  {
+    generatedAt,
+    timeoutMs: 40,
+    fetchImpl: async (url) => {
+      if (url === 'https://network-failure.example') return failTransport()
+      if (url === 'https://timeout.example') return new Promise(() => {})
+      return http(probeResponses.get(url))
     },
+  },
+)
+check(
+  'server snapshot writes only known online and offline results as version 1',
+  isDeepStrictEqual(serverSnapshot, {
+    version: 1,
+    generatedAt,
+    statuses: Object.fromEntries([
+      ...reachableStatuses.map((status) => ['https://status.example/' + status, 'online']),
+      ...offlineStatuses.map((status) => ['https://status.example/' + status, 'offline']),
+    ]),
+  }),
+)
+
+const publicUrl = 'https://public.example/check'
+const localUrl = 'http://127.0.0.1:8080/check'
+const redirectCalls = []
+const checkedRedirects = await createInfraStatusSnapshot([publicUrl, localUrl], {
+  fetchImpl: async (url, { redirect }) => {
+    redirectCalls.push([url, redirect])
+    return new Response(null, { status: 302, headers: { location: localUrl } })
+  },
+})
+check(
+  'snapshot checks each redirect target before making another request',
+  isDeepStrictEqual(checkedRedirects.statuses, {}) &&
+    isDeepStrictEqual(redirectCalls, [[publicUrl, 'manual']]),
+)
+
+const sameHostCalls = []
+const followedRedirect = await probeInfraUrl(publicUrl, {
+  fetchImpl: async (url, { redirect }) => {
+    sameHostCalls.push([url, redirect])
+    return url === publicUrl
+      ? new Response(null, { status: 302, headers: { location: '/new/check' } })
+      : http(403)
+  },
+})
+check(
+  'server probe follows relative redirects and classifies the final response',
+  followedRedirect === 'online' &&
+    isDeepStrictEqual(sameHostCalls, [[publicUrl, 'manual'], ['https://public.example/new/check', 'manual']]),
+)
+
+let redirectCount = 0
+const exhaustedRedirects = await probeInfraUrl(publicUrl, {
+  fetchImpl: async () => {
+    redirectCount += 1
+    return new Response(null, { status: 308, headers: { location: '/redirect/' + redirectCount } })
+  },
+})
+check('server probe stops after five redirects', exhaustedRedirects === 'unknown' && redirectCount === 6)
+
+const allowedLocal = await probeInfraUrl(localUrl, { allowLocal: true, fetchImpl: async () => http(204) })
+const malformedRedirect = await probeInfraUrl(publicUrl, {
+  fetchImpl: async () => new Response(null, { status: 302, headers: { location: 'https://[' } }),
+})
+check(
+  'explicit development probes allow a local target and reject a malformed redirect',
+  allowedLocal === 'online' && malformedRedirect === 'unknown',
+)
+
+function moduleUrl(relativePath, environment = {}, imports = {}) {
+  const filePath = path.join(root, relativePath)
+  const { outputText } = ts.transpileModule(fs.readFileSync(filePath, 'utf8'), {
+    compilerOptions: { target: ts.ScriptTarget.ES2022, module: ts.ModuleKind.ESNext },
     fileName: filePath,
   })
-  return import(`data:text/javascript;base64,${Buffer.from(outputText).toString('base64')}`)
+  let moduleSource = outputText.replace(/\bimport\.meta\.env\b/g, JSON.stringify(environment))
+  for (const [specifier, url] of Object.entries(imports)) {
+    moduleSource = moduleSource.replaceAll("from '" + specifier + "'", 'from ' + JSON.stringify(url))
+    moduleSource = moduleSource.replaceAll('from "' + specifier + '"', 'from ' + JSON.stringify(url))
+  }
+  return 'data:text/javascript;base64,' + Buffer.from(moduleSource).toString('base64')
 }
 
-const probe = await loadTypeScriptModule('src/composables/urlProbe.ts')
-check('pure binary URL probe module exists', Boolean(probe))
+const environment = { BASE_URL: '/test-base/', DEV: false }
+const probeModuleUrl = moduleUrl('src/composables/urlProbe.ts', environment)
+const snapshotModuleUrl = moduleUrl('src/composables/infraStatusSnapshot.ts', environment)
+const [probe, snapshotLoader] = await Promise.all([import(probeModuleUrl), import(snapshotModuleUrl)])
+const { fetchInfraStatusSnapshot } = snapshotLoader
 
-const snapshotLoader = await loadTypeScriptModule('src/composables/infraStatusSnapshot.ts')
-check('runtime Infra snapshot loader exists', Boolean(snapshotLoader))
-if (snapshotLoader) {
-  const freshGeneratedAt = new Date(Date.now() - 1000).toISOString()
-  const freshSnapshot = await snapshotLoader.fetchInfraStatusSnapshot(
-    async () => ({
-      status: 200,
-      json: async () => ({
-        version: 1,
-        generatedAt: freshGeneratedAt,
-        statuses: {
-          'https://online.example': 'online',
-          'https://offline.example': 'offline',
-          'https://invalid.example': 'unknown',
-        },
-      }),
-    }),
-    undefined,
-    100,
-  )
+const freshTime = Date.now() - minute
+const oldTime = Date.now() - 26 * 60 * minute
+const onlineUrl = 'https://online.example'
+const offlineUrl = 'https://offline.example'
+const missingUrl = 'https://missing.example'
+const statuses = { [onlineUrl]: 'online', [offlineUrl]: 'offline' }
+let snapshotRequest
+const freshSnapshot = await fetchInfraStatusSnapshot(async (input, options) => {
+  snapshotRequest = [input, options]
+  return snapshotResponse(freshTime, { ...statuses, [missingUrl]: 'unknown' })
+})
+check(
+  'browser loads the same-origin version 1 snapshot and filters invalid statuses',
+  freshSnapshot?.generatedAt === freshTime &&
+    freshSnapshot?.stale === false &&
+    isDeepStrictEqual(freshSnapshot?.statuses, statuses) &&
+    new URL(snapshotRequest[0], 'https://pages.example').pathname === snapshotPath &&
+    snapshotRequest[1].cache === 'no-store',
+)
+
+for (const [label, age] of [['46 minutes', Date.now() - 46 * minute], ['26 hours', oldTime]]) {
+  const staleSnapshot = await fetchInfraStatusSnapshot(async () => snapshotResponse(age, statuses))
   check(
-    'runtime snapshot loader accepts fresh binary statuses',
-    freshSnapshot?.['https://online.example'] === 'online' &&
-      freshSnapshot?.['https://offline.example'] === 'offline' &&
-      !freshSnapshot?.['https://invalid.example'],
+    'browser retains a stale snapshot after ' + label,
+    staleSnapshot?.stale === true &&
+      staleSnapshot?.generatedAt === age &&
+      isDeepStrictEqual(staleSnapshot?.statuses, statuses),
   )
-
-  const staleSnapshot = await snapshotLoader.fetchInfraStatusSnapshot(
-    async () => ({
-      status: 200,
-      json: async () => ({
-        version: 1,
-        generatedAt: new Date(Date.now() - 60 * 60_000).toISOString(),
-        statuses: { 'https://stale.example': 'online' },
-      }),
-    }),
-    undefined,
-    100,
-  )
-  check('runtime snapshot loader rejects stale snapshots', staleSnapshot === null)
-
-  const nonOkSnapshot = await snapshotLoader.fetchInfraStatusSnapshot(
-    async () => ({ status: 304, json: async () => ({}) }),
-    undefined,
-    100,
-  )
-  check('runtime snapshot loader requires exact HTTP 200', nonOkSnapshot === null)
 }
 
-if (probe) {
-  const directCalls = []
-  const directOnline = await probe.probeDirectUrl(
-    'https://service.example',
-    async (input, init) => {
-      directCalls.push([input, init])
-      return { ok: true, status: 200 }
+const invalidSnapshots = [
+  async () => http(304),
+  async () => snapshotResponse(freshTime + 12 * minute, statuses),
+  async () => snapshotResponse(freshTime, statuses, 2),
+  async () => Response.json({ version: 1, generatedAt: 'invalid', statuses }),
+]
+check(
+  'browser rejects unsuccessful responses, unknown schemas and invalid timestamps',
+  (await Promise.all(invalidSnapshots.map((fetchImpl) => fetchInfraStatusSnapshot(fetchImpl))))
+    .every((snapshot) => snapshot === null),
+)
+
+const directCalls = []
+const directOnline = await probe.probeDirectUrl(publicUrl, async (input, options) => {
+  directCalls.push([input, options.cache, options.redirect, options.mode])
+  return http(200)
+})
+check(
+  'browser direct probe uses readable, uncached, redirect-following requests',
+  directOnline === 'online' && isDeepStrictEqual(directCalls, [[publicUrl, 'no-store', 'follow', undefined]]),
+)
+
+for (const [expected, candidates] of [
+  ['online', reachableStatuses],
+  ['offline', offlineStatuses],
+  ['unknown', indeterminateStatuses],
+]) {
+  const results = await Promise.all(
+    candidates.map((status) => probe.probeDirectUrl(publicUrl, async () => http(status))),
+  )
+  check('browser direct probes classify HTTP ' + candidates.join('/') + ' as ' + expected,
+    results.every((status) => status === expected))
+}
+check(
+  'browser direct probe returns unknown after a transport failure',
+  (await probe.probeDirectUrl(publicUrl, failTransport)) === 'unknown',
+)
+
+const proxyBase = 'https://probe.example'
+const encodedUrl = encodeURIComponent(publicUrl)
+const proxyUrl = proxyBase + '/api/ping?url=' + encodedUrl
+for (const [verdict, expected] of [[true, 'online'], [false, 'offline']]) {
+  const proxyCalls = []
+  const result = await probe.probeUrl(publicUrl, {
+    isDev: false,
+    proxyBase: '  ' + proxyBase + '/// ',
+    fetchImpl: async (input) => {
+      proxyCalls.push(input)
+      return Response.json({ online: verdict })
     },
-  )
-  check('HTTP 200 response is online', directOnline === 'online')
+  })
   check(
-    'production request reads the HTTP status',
-    directCalls.length === 1 &&
-      directCalls[0][1]?.mode === undefined &&
-      directCalls[0][1]?.redirect === 'manual',
+    'remote HTTP 200 boolean verdict is authoritative for ' + expected,
+    result === expected && isDeepStrictEqual(proxyCalls, [proxyUrl]),
   )
-  check(
-    'production request bypasses cached reachability',
-    directCalls.length === 1 && directCalls[0][1]?.cache === 'no-store',
-  )
+}
 
-  const nonOkStatuses = [0, 201, 204, 301, 400, 404, 500, 503]
-  const nonOkResults = await Promise.all(
-    nonOkStatuses.map((status) =>
-      probe.probeDirectUrl(
-        `https://service.example/status/${status}`,
-        async () => ({ ok: status >= 200 && status < 300, status }),
-      ),
-    ),
-  )
-  check(
-    'every HTTP status except 200 is offline',
-    nonOkResults.every((status) => status === 'offline'),
-  )
-
-  const directOffline = await probe.probeDirectUrl(
-    'https://service.example',
-    async () => {
-      throw new TypeError('network failure')
+const proxyFailures = [
+  ['non-200 response', () => Response.json({ online: true }, { status: 201 })],
+  ['non-boolean verdict', () => Response.json({ online: 'false' })],
+  ['missing verdict', () => Response.json({})],
+  ['malformed body', () => new Response('invalid JSON')],
+  ['transport failure', failTransport],
+]
+for (const [failure, getResponse] of proxyFailures) {
+  const attempts = []
+  const verdict = await probe.probeUrl(publicUrl, {
+    isDev: false,
+    proxyBase,
+    fetchImpl: async (input) => {
+      attempts.push(input)
+      return input === proxyUrl ? getResponse() : http(204)
     },
+  })
+  check(
+    'remote proxy falls back to a direct request after a ' + failure,
+    verdict === 'online' && isDeepStrictEqual(attempts, [proxyUrl, publicUrl]),
   )
-  check('rejected opaque request is offline', directOffline === 'offline')
+}
 
-  const proxyOnline = await probe.probeProxyUrl(
-    'https://service.example/a?b=1',
-    async () => ({ ok: true, status: 200, json: async () => ({ online: true }) }),
-  )
-  check('positive local proxy result is online', proxyOnline === 'online')
+const probeSignals = []
+const parentController = new AbortController()
+const afterProxyTimeout = await probe.probeUrl(publicUrl, {
+  isDev: false,
+  proxyBase,
+  remoteTimeoutMs: 5,
+  signal: parentController.signal,
+  fetchImpl: async (input, { signal }) => {
+    probeSignals.push(signal)
+    return input === proxyUrl ? new Promise(() => {}) : http(200)
+  },
+})
+check(
+  'proxy timeout preserves time for a direct request',
+  afterProxyTimeout === 'online' && probeSignals.length === 2 &&
+    probeSignals[0].aborted && probeSignals[1] === parentController.signal && !parentController.signal.aborted,
+)
 
-  const proxyNonOk = await probe.probeProxyUrl(
-    'https://service.example/status/503',
-    async () => ({ ok: true, status: 200, json: async () => ({ online: false }) }),
-  )
-  check('local proxy marks a non-200 upstream response offline', proxyNonOk === 'offline')
+const localProxyCalls = []
+const devVerdict = await probe.probeUrl(publicUrl, {
+  isDev: true,
+  proxyBase,
+  fetchImpl: async (input) => {
+    localProxyCalls.push(input)
+    return Response.json({ online: true })
+  },
+})
+check(
+  'development dispatcher selects the same-origin proxy',
+  devVerdict === 'online' && isDeepStrictEqual(localProxyCalls, ['/api/ping?url=' + encodedUrl]),
+)
+check(
+  'local proxy returns unknown for non-200 responses and failed requests',
+  (await probe.probeProxyUrl(publicUrl, async () => Response.json({ online: false }, { status: 502 }))) === 'unknown' &&
+    (await probe.probeProxyUrl(publicUrl, failTransport)) === 'unknown',
+)
 
-  const proxyHttpNonOk = await probe.probeProxyUrl(
-    'https://service.example/status/201',
-    async () => ({ ok: true, status: 201, json: async () => ({ online: true }) }),
-  )
-  check('local proxy requires exact HTTP 200', proxyHttpNonOk === 'offline')
+const { createApp } = createRenderer({
+  patchProp() {},
+  insert() {},
+  remove() {},
+  createElement: () => ({}),
+  createText: () => ({}),
+  createComment: () => ({}),
+  setText() {},
+  setElementText() {},
+  parentNode: () => null,
+  nextSibling: () => null,
+})
+const composableUrl = moduleUrl('src/composables/useUrlStatus.ts', environment, {
+  vue: import.meta.resolve('vue'),
+  './urlProbe': probeModuleUrl,
+  './infraStatusSnapshot': snapshotModuleUrl,
+})
+let scenarioId = 0
 
-  const proxyOffline = await probe.probeProxyUrl(
-    'https://service.example',
-    async () => ({ ok: true, status: 200, json: async () => ({ online: false }) }),
-  )
-  check('negative local proxy result is offline', proxyOffline === 'offline')
-
-  const proxyFailure = await probe.probeProxyUrl(
-    'https://service.example',
-    async () => {
-      throw new TypeError('proxy unavailable')
+async function usingStatusComposable(fetchImpl, run) {
+  // Each graph isolates the composable's shared snapshot cache. Vue still
+  // invokes the real setup and onBeforeUnmount lifecycle.
+  const { useUrlStatus } = await import(composableUrl + '#' + ++scenarioId)
+  const originalFetch = globalThis.fetch
+  globalThis.fetch = fetchImpl
+  let api
+  let mounted = false
+  const app = createApp({
+    setup() {
+      api = useUrlStatus()
+      return () => null
     },
-  )
-  check('failed local proxy request is offline', proxyFailure === 'offline')
-
-  const remoteProxyCalls = []
-  const remoteProxyOnline = await probe.probeRemoteProxyUrl(
-    'https://service.example/a?b=1',
-    '  https://probe.example///  ',
-    async (input, init) => {
-      remoteProxyCalls.push([input, init])
-      return { ok: true, status: 200, json: async () => ({ online: true }) }
-    },
-  )
-  check(
-    'remote proxy normalizes its base URL',
-    remoteProxyOnline === 'online' &&
-      remoteProxyCalls.length === 1 &&
-      remoteProxyCalls[0][0] === 'https://probe.example/api/ping?url=' + encodeURIComponent('https://service.example/a?b=1'),
-  )
-
-  const remoteProxyStatuses = [201, 204, 301, 400, 404, 500, 503]
-  const remoteProxyNonOkResults = await Promise.all(
-    remoteProxyStatuses.map((status) =>
-      probe.probeRemoteProxyUrl(
-        `https://service.example/status/${status}`,
-        'https://probe.example',
-        async () => ({ ok: true, status, json: async () => ({ online: true }) }),
-      ),
-    ),
-  )
-  check(
-    'remote proxy requires exact HTTP 200',
-    remoteProxyNonOkResults.every((status) => status === 'offline'),
-  )
-
-  const emptyRemoteProxy = await probe.probeRemoteProxyUrl(
-    'https://service.example',
-    '   ',
-    async () => ({ ok: true, status: 200, json: async () => ({ online: true }) }),
-  )
-  check('empty remote proxy base is offline', emptyRemoteProxy === 'offline')
-
-  check(
-    'probe results contain only online and offline',
-    [directOnline, ...nonOkResults, directOffline, proxyOnline, proxyNonOk, proxyHttpNonOk, proxyOffline, proxyFailure].every((status) =>
-      ['online', 'offline'].includes(status),
-    ),
-  )
-
-  check('environment-aware probe dispatcher exists', typeof probe.probeUrl === 'function')
-  if (typeof probe.probeUrl === 'function') {
-    const productionCalls = []
-    const productionStatus = await probe.probeUrl('https://production.example', {
-      isDev: false,
-      fetchImpl: async (input, init) => {
-        productionCalls.push([input, init])
-        return { ok: true, status: 200 }
-      },
-    })
-    check(
-      'production dispatcher selects direct strict-status probing',
-      productionStatus === 'online' &&
-        productionCalls.length === 1 &&
-        productionCalls[0][0] === 'https://production.example' &&
-        productionCalls[0][1]?.mode === undefined,
-    )
-
-    const productionFailureStatus = await probe.probeUrl('https://production.example/failure', {
-      isDev: false,
-      fetchImpl: async () => ({ ok: false, status: 503 }),
-    })
-    check('production dispatcher marks HTTP 503 offline', productionFailureStatus === 'offline')
-
-    const productionProxyCalls = []
-    const productionProxyStatus = await probe.probeUrl('https://production.example', {
-      isDev: false,
-      proxyBase: 'https://probe.example///',
-      fetchImpl: async (input, init) => {
-        productionProxyCalls.push([input, init])
-        return { ok: true, status: 200, json: async () => ({ online: true }) }
-      },
-    })
-    check(
-      'production dispatcher selects the configured remote proxy',
-      productionProxyStatus === 'online' &&
-        productionProxyCalls.length === 1 &&
-        productionProxyCalls[0][0] === 'https://probe.example/api/ping?url=' + encodeURIComponent('https://production.example'),
-    )
-
-    const developmentCalls = []
-    const developmentStatus = await probe.probeUrl('https://development.example', {
-      isDev: true,
-      fetchImpl: async (input, init) => {
-        developmentCalls.push([input, init])
-        return { ok: true, status: 200, json: async () => ({ online: true }) }
-      },
-    })
-    check(
-      'development dispatcher selects the same-origin proxy',
-      developmentStatus === 'online' &&
-        developmentCalls.length === 1 &&
-        String(developmentCalls[0][0]).startsWith('/api/ping?url=') &&
-        developmentCalls[0][1]?.mode === undefined,
-    )
-
-    const whitespaceProxyCalls = []
-    const whitespaceProxyStatus = await probe.probeUrl('https://production.example/direct', {
-      isDev: false,
-      proxyBase: '   ',
-      fetchImpl: async (input, init) => {
-        whitespaceProxyCalls.push([input, init])
-        return { ok: true, status: 200 }
-      },
-    })
-    check(
-      'blank production proxy setting falls back to direct probing',
-      whitespaceProxyStatus === 'online' &&
-        whitespaceProxyCalls.length === 1 &&
-        whitespaceProxyCalls[0][0] === 'https://production.example/direct',
-    )
+  })
+  function unmount() {
+    if (!mounted) return
+    app.unmount()
+    mounted = false
+  }
+  try {
+    app.mount({})
+    mounted = true
+    await run(api, unmount)
+  } finally {
+    unmount()
+    globalThis.fetch = originalFetch
   }
 }
 
-const composablePath = path.join(root, 'src/composables/useUrlStatus.ts')
-const composableSource = fs.readFileSync(composablePath, 'utf8')
-const probeSource = fs.readFileSync(path.join(root, 'src/composables/urlProbe.ts'), 'utf8')
-const snapshotSource = fs.existsSync(path.join(root, 'src/composables/infraStatusSnapshot.ts'))
-  ? fs.readFileSync(path.join(root, 'src/composables/infraStatusSnapshot.ts'), 'utf8')
-  : ''
-const binaryTypeLine = probeSource
-  .split(/\r?\n/)
-  .find((line) => line.includes('export type BinaryUrlStatus'))
-check(
-  'status type declares exactly two states',
-  /export type StatusKind\s*=\s*BinaryUrlStatus/.test(composableSource) &&
-    binaryTypeLine?.trim() === "export type BinaryUrlStatus = 'online' | 'offline'" &&
-    !/checking|latency|httpStatus/.test(`${composableSource}\n${probeSource}`),
-)
-check(
-  'status composable passes the production proxy setting',
-  /proxyBase:\s*import\.meta\.env\.VITE_INFRA_PROBE_URL/.test(composableSource),
-)
+function isSnapshotRequest(input) {
+  return new URL(String(input), 'https://pages.example').pathname === snapshotPath
+}
+
+let liveStatus = 503
+let liveRequests = 0
+await usingStatusComposable(async (input) => {
+  if (isSnapshotRequest(input)) return snapshotResponse(freshTime, statuses)
+  liveRequests += 1
+  return liveStatus ? http(liveStatus) : failTransport()
+}, async ({ statusMap, snapshotMeta, checkUrl }) => {
+  const initialCheck = checkUrl(onlineUrl)
+  check('composable reports checking before the first result', statusMap[onlineUrl]?.status === 'checking')
+  await initialCheck
+  check(
+    'initial check uses a fresh online snapshot without a live request',
+    liveRequests === 0 && statusMap[onlineUrl]?.status === 'online' && snapshotMeta.generatedAt === freshTime,
+  )
+
+  await checkUrl(onlineUrl, { force: true })
+  check(
+    'force performs a live check and allows a definite offline result to replace the fresh snapshot',
+    liveRequests === 1 && statusMap[onlineUrl]?.status === 'offline',
+  )
+
+  liveStatus = 0
+  await checkUrl(onlineUrl, { force: true })
+  check(
+    'an unknown live result can use a fresh online snapshot',
+    liveRequests === 2 && statusMap[onlineUrl]?.status === 'online' &&
+      isDeepStrictEqual(statusMap[onlineUrl]?.snapshot, { status: 'online', generatedAt: freshTime }),
+  )
+
+  await checkUrl(offlineUrl)
+  check(
+    'a fresh offline snapshot can supply the verdict after an unknown live check',
+    liveRequests === 3 && statusMap[offlineUrl]?.status === 'offline' &&
+      isDeepStrictEqual(statusMap[offlineUrl]?.snapshot, { status: 'offline', generatedAt: freshTime }),
+  )
+})
+
+await usingStatusComposable(async (input) => {
+  if (isSnapshotRequest(input)) return snapshotResponse(oldTime, statuses)
+  if (input === missingUrl) return http(204)
+  return failTransport()
+}, async ({ checkUrls, statusMap }) => {
+  await checkUrls([onlineUrl, offlineUrl, missingUrl])
+  check(
+    'stale online and offline snapshots remain historical when the live result is unknown',
+    [onlineUrl, offlineUrl].every((url) =>
+      statusMap[url]?.status === 'unknown' &&
+      isDeepStrictEqual(statusMap[url]?.snapshot, { status: statuses[url], generatedAt: oldTime }),
+    ),
+  )
+  check('a valid live probe works without a snapshot entry', statusMap[missingUrl]?.status === 'online')
+})
+
+function waitForRequests() {
+  return new Promise(setImmediate)
+}
+
+function controlledFetch() {
+  const started = []
+  const inFlight = new Set()
+  let peak = 0
+  const fetchImpl = async (input, { signal }) => {
+    if (isSnapshotRequest(input)) return http(404)
+    let resolve
+    const response = new Promise((done) => { resolve = done })
+    const request = { input, signal, finish: (status = 204) => resolve(http(status)) }
+    started.push(request)
+    inFlight.add(request)
+    peak = Math.max(peak, inFlight.size)
+    return response.finally(() => inFlight.delete(request))
+  }
+  return { fetchImpl, started, inFlight, peak: () => peak }
+}
+
+const overlapping = controlledFetch()
+await usingStatusComposable(overlapping.fetchImpl, async ({ checkUrls, checkUrl, statusMap }) => {
+  const urls = Array.from({ length: 7 }, (_, index) => 'https://queued.example/' + index)
+  const pending = [
+    checkUrls(urls.slice(0, 4)),
+    checkUrls([urls[0], ...urls.slice(4, 6)]),
+    checkUrl(urls[6]),
+  ]
+  await waitForRequests()
+  check('overlapping URL batches and direct checks share three live slots', overlapping.inFlight.size === 3)
+  for (let round = 0; round < urls.length; round += 1) {
+    for (const request of overlapping.inFlight) request.finish()
+    await waitForRequests()
+  }
+  await Promise.all(pending)
+  check(
+    'queue deduplicates overlapping requests and finishes all URLs within the shared cap',
+    overlapping.peak() === 3 && overlapping.started.length === urls.length &&
+      urls.every((url) => statusMap[url]?.status === 'online'),
+  )
+})
+
+const superseded = controlledFetch()
+await usingStatusComposable(superseded.fetchImpl, async ({ checkUrl, statusMap }) => {
+  const earlier = checkUrl(onlineUrl)
+  await waitForRequests()
+  const latest = checkUrl(onlineUrl, { force: true })
+  await waitForRequests()
+  check(
+    'force aborts an older request and starts a new one',
+    superseded.started.length === 2 && superseded.started[0].signal.aborted === true,
+  )
+  superseded.started[1]?.finish(200)
+  await waitForRequests()
+  superseded.started[0]?.finish(503)
+  await waitForRequests()
+  for (const request of superseded.inFlight) request.finish(503)
+  await Promise.all([earlier, latest])
+  check('a late superseded response cannot overwrite the forced result', statusMap[onlineUrl]?.status === 'online')
+})
+
+const disposed = controlledFetch()
+await usingStatusComposable(disposed.fetchImpl, async ({ checkUrls, statusMap }, unmount) => {
+  const batch = checkUrls([onlineUrl, offlineUrl, missingUrl, 'https://queued-after-unmount.example'])
+  await waitForRequests()
+  const before = JSON.stringify(statusMap)
+  unmount()
+  for (const request of disposed.inFlight) request.finish()
+  await waitForRequests()
+  for (const request of disposed.inFlight) request.finish()
+  await batch
+  check(
+    'unmount aborts active probes and discards queued work and late writes',
+    disposed.started.length === 3 && disposed.started.every(({ signal }) => signal.aborted) &&
+      JSON.stringify(statusMap) === before,
+  )
+})
+
 const envSource = fs.readFileSync(path.join(root, 'src/vite-env.d.ts'), 'utf8')
 check('Vite env declares the Infra proxy setting', /VITE_INFRA_PROBE_URL\?:\s*string/.test(envSource))
-check(
-  'production status checks prefer the same-origin snapshot before runtime probing',
-  /infra-status\.json/.test(snapshotSource) &&
-    /fetchInfraStatusSnapshot/.test(composableSource) &&
-    /snapshotStatus/.test(composableSource) &&
-    /snapshotStatus\s*\?\?\s*await probeUrl/.test(composableSource),
-)
-check(
-  'snapshot loader validates the binary status schema',
-  /response\.status\s*!==\s*200/.test(snapshotSource) &&
-    /status\s*===\s*['"]online['"]\s*\|\|\s*status\s*===\s*['"]offline['"]/.test(snapshotSource),
-)
-
-const infraViewSource = fs.readFileSync(path.join(root, 'src/views/InfraView.vue'), 'utf8')
-check('Infra view never renders unknown', !/unknown/i.test(infraViewSource))
-check(
-  'offline count completes the binary endpoint total',
-  /offlineCount\s*=\s*computed\(\(\)\s*=>\s*totalCount\.value\s*-\s*onlineCount\.value\)/.test(
-    infraViewSource,
-  ),
-)
 
 const removedComposable = path.join(root, 'src/composables', `use${'Ku' + 'ma'}Status.ts`)
 check('status-page integration composable is removed', !fs.existsSync(removedComposable))
@@ -440,7 +515,7 @@ check(
   /VITE_INFRA_PROBE_URL:\s*\$\{\{ vars\.VITE_INFRA_PROBE_URL \|\| secrets\.API_PROXY_BASE \}\}/.test(deploySource),
 )
 check(
-  'production build generates the strict Infra snapshot',
+  'production build generates the Infra snapshot',
   packageJson.scripts?.['infra:status:sync'] === 'node scripts/generate-infra-status.mjs' &&
     /infra:status:sync/.test(packageJson.scripts?.build || ''),
 )
@@ -473,6 +548,8 @@ check(
     return source.includes('VITE_INFRA_PROBE_URL') &&
       source.includes('HTTP') &&
       source.includes('`200`') &&
+      source.includes('`2xx`') &&
+      source.includes('`Unavailable`') &&
       source.includes('CORS') &&
       source.includes('SSRF')
   }),
@@ -482,10 +559,10 @@ const pingProxySource = fs
   .readFileSync(path.join(root, 'vite.config.ts'), 'utf8')
   .match(/function pingProxy\(\): Plugin \{[\s\S]*?\r?\n\}\r?\n\r?\nexport default/)?.[0] ?? ''
 check(
-  'local ping proxy reports online only for upstream HTTP 200',
-  Boolean(pingProxySource) &&
-    /(?:online\s*=\s*|online:\s*)upstream\.status\s*===\s*200/.test(pingProxySource) &&
-    !/latency|status:\s*upstream/.test(pingProxySource),
+  'local ping proxy uses the shared collector and exposes indeterminate results',
+  /probeInfraUrl\(url,\s*\{\s*allowLocal:\s*true/.test(pingProxySource) &&
+    /if \(status === 'unknown'\) \{\s*writeJson\(res, \{ error: [^}]+\}, 502\)/.test(pingProxySource) &&
+    /writeJson\(res, \{ online: status === 'online' \}\)/.test(pingProxySource),
 )
 
 const failures = checks.filter(([, ok]) => !ok)

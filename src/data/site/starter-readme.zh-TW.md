@@ -81,7 +81,7 @@ Vite 會把這些值寫進公開的前端 JavaScript，`VITE_CODE_RUNNER_API_TOK
 
 ## Infra 狀態探測
 
-Infra 頁面只有在上游最終 HTTP 狀態精確為 `200` 時才顯示 online；`201`、`204`、重新導向、錯誤狀態與網路失敗都會顯示 offline。
+Infra 探測會跟隨重新導向。上游最終 HTTP 狀態為 `2xx`、`401`、`403` 或 `429` 時顯示 `Online`，收到 `404` 或 `5xx` 等明確的失敗回應時顯示 `Offline`。CORS、DNS、TLS 或逾時可能導致本次探測無法判定。
 
 若生產服務沒有提供瀏覽器可讀的 CORS 標頭，請在 Pages 工作流程中設定公開探測代理：
 
@@ -89,9 +89,11 @@ Infra 頁面只有在上游最終 HTTP 狀態精確為 `200` 時才顯示 online
 VITE_INFRA_PROBE_URL: ${{ vars.VITE_INFRA_PROBE_URL || secrets.API_PROXY_BASE }}
 ```
 
-代理必須提供 `GET /api/ping?url=<encoded-target>`，只有在上游最終回應為 HTTP `200` 時才回傳 HTTP `200` 與 `{ "online": true }`。代理必須允許部署網站的無憑證 CORS，並限制上游主機白名單，避免成為 SSRF/open proxy。`VITE_INFRA_PROBE_URL` 會嵌入公開的瀏覽器 JavaScript，不可放入憑證。
+代理必須提供 `GET /api/ping?url=<encoded-target>`。判定結果明確時，代理以 HTTP `200` 回傳 `{ "online": true }` 或 `{ "online": false }`。無法判定時，代理可回傳錯誤狀態或省略布林結果，瀏覽器會嘗試直接探測。代理必須允許部署網站的無憑證 CORS，並限制上游主機白名單，避免成為 SSRF/open proxy。`VITE_INFRA_PROBE_URL` 會嵌入公開的瀏覽器 JavaScript，不可放入憑證。
 
-Pages 建置也會從 `src/data/site/infra.ts` 產生 `public/infra-status.json`：GitHub Actions 在伺服器端依上游最終 HTTP 狀態探測並寫入快照，瀏覽器優先讀取同源快照，再回退到代理或瀏覽器直連。工作流程每 15 分鐘執行一次；可執行 `pnpm infra:status:sync` 手動更新。沒有可用快照或代理且被 CORS 阻擋的目標仍會顯示 offline。
+Pages 建置在 GitHub Actions 中探測 `src/data/site/infra.ts` 裡的 URL，產生 `public/infra-status.json`。瀏覽器優先讀取同源快照。工作流程設定為每 15 分鐘觸發一次，可執行 `pnpm infra:status:sync` 手動更新本機的快照。
+
+產生時間在 45 分鐘內的 `Online` 快照結果可直接用於首屏。較舊、缺少結果或顯示 `Offline` 的項目會重新探測。無法確認即時狀態時，頁面會使用最近 45 分鐘內具備明確 HTTP 結果的快照。更舊的紀錄會顯示為 `Last online` 或 `Last offline` 並標示快照時間，沒有紀錄時顯示 `Unavailable`。首次檢測中會顯示 `Checking`，沒有設定 URL 的項目顯示 `Local`。
 
 ## 常用命令
 

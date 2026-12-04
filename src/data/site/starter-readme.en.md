@@ -81,7 +81,7 @@ Vite embeds these values in public JavaScript, so `VITE_CODE_RUNNER_API_TOKEN` m
 
 ## Infra status probing
 
-The Infra page reports a service as online only when the upstream's final HTTP status is exactly `200`. Statuses such as `201`, `204`, redirects, errors, and network failures are offline.
+Infra probes follow redirects. A final upstream HTTP status of `2xx`, `401`, `403`, or `429` shows as `Online`. A definite failure response, such as `404` or `5xx`, shows as `Offline`. CORS, DNS, TLS, and timeouts may prevent a probe from reaching a verdict.
 
 For production endpoints that do not expose browser-readable CORS headers, configure a public probe proxy in the Pages workflow:
 
@@ -89,9 +89,11 @@ For production endpoints that do not expose browser-readable CORS headers, confi
 VITE_INFRA_PROBE_URL: ${{ vars.VITE_INFRA_PROBE_URL || secrets.API_PROXY_BASE }}
 ```
 
-The proxy must expose `GET /api/ping?url=<encoded-target>` and return HTTP `200` with `{ "online": true }` only when the upstream's final response is HTTP `200`. It must allow credential-free CORS from the deployed site and enforce an upstream hostname allowlist to prevent an SSRF/open-proxy service. `VITE_INFRA_PROBE_URL` is embedded in public browser JavaScript and must not contain credentials.
+The proxy must expose `GET /api/ping?url=<encoded-target>`. For a definite result, it responds with HTTP `200` and `{ "online": true }` or `{ "online": false }`. If the proxy cannot reach a verdict, an error response or a response without a boolean verdict lets the browser try a direct probe. The proxy must allow credential-free CORS from the deployed site and enforce an upstream hostname allowlist to prevent an SSRF/open-proxy service. `VITE_INFRA_PROBE_URL` is embedded in public browser JavaScript and must not contain credentials.
 
-The Pages build also generates `public/infra-status.json` from `src/data/site/infra.ts`: GitHub Actions probes each URL server-side using the final HTTP status, and the browser prefers this same-origin snapshot before falling back to the proxy or a direct browser probe. The workflow runs every 15 minutes; run `pnpm infra:status:sync` to refresh it manually. CORS-blocked targets without a usable snapshot or proxy remain offline.
+During the Pages build, GitHub Actions probes URLs from `src/data/site/infra.ts` to generate `public/infra-status.json`. The browser reads this same-origin snapshot first. The workflow is scheduled every 15 minutes. Run `pnpm infra:status:sync` to refresh the local snapshot manually.
+
+An `Online` result from a snapshot generated within 45 minutes can be shown immediately. The page rechecks stale, missing, and `Offline` results. If a live probe cannot reach a verdict, the page uses a recorded HTTP result from the last 45 minutes. Older results appear as `Last online` or `Last offline` with the snapshot age. Without a prior result, the page shows `Unavailable`. The first check shows `Checking`, and an entry without a URL shows `Local`.
 
 ## Commands
 

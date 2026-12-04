@@ -97,7 +97,9 @@
     "summary": {
       "endpoints": "{count} Dienst-Endpunkte",
       "online": "{count} online",
-      "offline": "{count} offline"
+      "offline": "{count} offline",
+      "checking": "{count} werden geprüft",
+      "unavailable": "{count} unbestätigt"
     }
   },
   "capture": {

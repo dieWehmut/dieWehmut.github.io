@@ -3,6 +3,9 @@ import net from 'node:net'
 import path from 'node:path'
 import ts from 'typescript'
 
+const REDIRECT_STATUSES = new Set([301, 302, 303, 307, 308])
+const MAX_REDIRECTS = 5
+
 export function extractInfraUrls(source) {
   const urls = []
   const seen = new Set()
@@ -53,16 +56,8 @@ export function readInfraUrls(filePath) {
   return extractInfraUrls(fs.readFileSync(filePath, 'utf8'))
 }
 
-function isSafeProbeUrl(rawUrl) {
-  let parsed
-  try {
-    parsed = new URL(rawUrl)
-  } catch {
-    return false
-  }
-  if (!['http:', 'https:'].includes(parsed.protocol) || parsed.username || parsed.password) return false
-
-  const hostname = parsed.hostname.toLowerCase().replace(/^\[|\]$/g, '').replace(/\.$/, '')
+function isPublicProbeHost(rawHostname) {
+  const hostname = rawHostname.toLowerCase().replace(/^\[|\]$/g, '').replace(/\.$/, '')
   if (
     hostname === 'localhost' ||
     hostname.endsWith('.localhost') ||
@@ -90,24 +85,60 @@ function isSafeProbeUrl(rawUrl) {
   return true
 }
 
-async function fetchStatus(url, fetchImpl, timeoutMs) {
+function isReachableStatus(status) {
+  return (status >= 200 && status < 300) || status === 401 || status === 403 || status === 429
+}
+
+export async function probeInfraUrl(url, { fetchImpl = fetch, timeoutMs = 5000, allowLocal = false } = {}) {
   const controller = new AbortController()
-  const timer = setTimeout(() => controller.abort(), timeoutMs)
-  try {
-    const response = await fetchImpl(url, {
-      cache: 'no-store',
-      redirect: 'manual',
-      signal: controller.signal,
-    })
-    const status = response.status === 200 ? 'online' : 'offline'
-    try {
-      await response.body?.cancel?.()
-    } catch {
-      // The HTTP status is authoritative even if body cleanup fails.
+  let timer
+  const expired = new Promise((resolve) => {
+    timer = setTimeout(() => {
+      controller.abort()
+      resolve('unknown')
+    }, timeoutMs)
+  })
+
+  async function followRedirects() {
+    let target = url
+    let redirectsRemaining = MAX_REDIRECTS
+    while (!controller.signal.aborted) {
+      const parsed = new URL(target)
+      if (!['http:', 'https:'].includes(parsed.protocol) || parsed.username || parsed.password) return 'unknown'
+      if (!allowLocal && !isPublicProbeHost(parsed.hostname)) return 'unknown'
+
+      const response = await fetchImpl(target, {
+        cache: 'no-store',
+        redirect: 'manual',
+        signal: controller.signal,
+      })
+      try {
+        void Promise.resolve(response.body?.cancel?.()).catch(() => {})
+      } catch {
+        // Probe results use response headers even if body cleanup fails.
+      }
+      if (controller.signal.aborted) return 'unknown'
+
+      const { status } = response
+      if (!REDIRECT_STATUSES.has(status)) {
+        if (!Number.isInteger(status) || status < 200 || status >= 600 || (status >= 300 && status < 400)) {
+          return 'unknown'
+        }
+        return isReachableStatus(status) ? 'online' : 'offline'
+      }
+
+      const location = response.headers?.get('location')?.trim()
+      if (!location || redirectsRemaining === 0) return 'unknown'
+      target = new URL(location, parsed).href
+      redirectsRemaining -= 1
     }
-    return status
+    return 'unknown'
+  }
+
+  try {
+    return await Promise.race([followRedirects(), expired])
   } catch {
-    return 'offline'
+    return 'unknown'
   } finally {
     clearTimeout(timer)
   }
@@ -116,7 +147,7 @@ async function fetchStatus(url, fetchImpl, timeoutMs) {
 export async function createInfraStatusSnapshot(urls, options = {}) {
   const {
     fetchImpl = fetch,
-    timeoutMs = 5000,
+    timeoutMs = 12_000,
     generatedAt = new Date(),
     concurrency = 6,
   } = options
@@ -133,12 +164,13 @@ export async function createInfraStatusSnapshot(urls, options = {}) {
       const index = nextIndex
       nextIndex += 1
       const url = uniqueUrls[index]
-      entries[index] = [url, isSafeProbeUrl(url) ? await fetchStatus(url, fetchImpl, timeoutMs) : 'offline']
+      const status = await probeInfraUrl(url, { fetchImpl, timeoutMs })
+      if (status !== 'unknown') entries[index] = [url, status]
     }
   }
 
   await Promise.all(Array.from({ length: workerCount }, () => probeNext()))
-  const statuses = Object.fromEntries(entries)
+  const statuses = Object.fromEntries(entries.filter(Boolean))
   return {
     version: 1,
     generatedAt: new Date(generatedAt).toISOString(),
