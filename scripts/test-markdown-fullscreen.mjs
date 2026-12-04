@@ -4,6 +4,7 @@ import path from 'node:path'
 const root = path.resolve(import.meta.dirname, '..')
 const markdown = fs.readFileSync(path.join(root, 'src', 'utils', 'markdown.ts'), 'utf8')
 const styles = fs.readFileSync(path.join(root, 'src', 'styles', 'markdown', 'index.scss'), 'utf8')
+const postView = fs.readFileSync(path.join(root, 'src', 'views', 'PostView.vue'), 'utf8')
 
 const checks = [
   [
@@ -32,6 +33,10 @@ const checks = [
     /\.md-editable-block\.is-fullscreen\s*\{[\s\S]*?position:\s*fixed[\s\S]*?inset:\s*0[\s\S]*?width:\s*100vw[\s\S]*?height:\s*100dvh[\s\S]*?z-index:\s*1100/.test(styles),
   ],
   [
+    'post code block margins apply only outside fullscreen',
+    /\.post-view__body :deep\(\.md-code-block:not\(\.is-fullscreen\)\)\s*\{[^}]*margin:\s*16px\s+0\s*;/.test(postView),
+  ],
+  [
     'fullscreen hides the left sidebar and releases its reserved width',
     /markdown-editor-fullscreen-active[^{}]*\.desktop-layout__sidebar\s*\{[\s\S]*?display:\s*none/.test(styles)
       && /markdown-editor-fullscreen-active[^{}]*\.desktop-layout__main\s*\{[\s\S]*?width:\s*100%/.test(styles),
@@ -45,6 +50,10 @@ const checks = [
     /markdown-editor-fullscreen-active[^{}]*\.route-breadcrumb/.test(styles)
       && /markdown-editor-fullscreen-active[^{}]*\.float-controls/.test(styles)
       && /markdown-editor-fullscreen-active[^{}]*\.page-scroll-progress/.test(styles),
+  ],
+  [
+    'fullscreen hides the collapse action by class and data attribute',
+    /\.md-editable-block\.is-fullscreen \.md-editable-action--collapse\s*,[\s\S]*?\.md-editable-block\.is-fullscreen \[data-md-action=['"]collapse['"]\]\s*\{[\s\S]*?display:\s*none/.test(styles),
   ],
 ]
 

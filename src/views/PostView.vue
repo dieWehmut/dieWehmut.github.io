@@ -190,7 +190,7 @@ watch(
   line-height: 1.6;
 }
 
-.post-view__body :deep(.md-code-block) {
+.post-view__body :deep(.md-code-block:not(.is-fullscreen)) {
   margin: 16px 0;
 }
 

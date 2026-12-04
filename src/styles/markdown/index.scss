@@ -617,6 +617,13 @@
   color: var(--md-code-text);
 }
 
+/* Collapsing in fullscreen would leave an empty canvas, so remove the action
+   that could do it while the block owns the viewport. */
+.md-editable-block.is-fullscreen .md-editable-action--collapse,
+.md-editable-block.is-fullscreen [data-md-action='collapse'] {
+  display: none;
+}
+
 html.markdown-editor-fullscreen-active .desktop-layout__sidebar {
   display: none;
 }
