@@ -56,6 +56,7 @@ import {
   isDisplayMathOpeningBoundary,
 } from './mathDelimiters.mjs'
 import { getPublicAssetUrlCandidates, resolvePublicAssetUrl, retryPublicAssetImage } from './publicAssets'
+import { parseCodeFenceInfo, runnerForFence } from './codeFence.mjs'
 import siteConfig from '../data/site/config'
 import { runCode, type RunProgressStatus, type RunResult, type RunStatus } from './codeRunner'
 import { ensureGiscusLogin, getGiscusAuthState } from './giscusAuth'
@@ -544,12 +545,6 @@ export type RenderMarkdownOptions = {
   headingIds?: Map<string, number>
 }
 
-type CodeFenceInfo = {
-  lang: string
-  fileName: string
-  runnable: boolean | null
-}
-
 function encodeSource(value: string): string {
   return encodeURIComponent(value).replace(/'/g, '%27')
 }
@@ -628,53 +623,6 @@ function resolveCodeLanguage(lang: string | undefined): CodeLanguageInfo {
   }
 }
 
-const RUNNER_ALIASES: Record<string, string> = {
-  'golang': 'go',
-  'rscript': 'r',
-  'c++': 'cpp', 'cc': 'cpp', 'cxx': 'cpp', 'hpp': 'cpp',
-  'c#': 'csharp', 'cs': 'csharp',
-  'f#': 'fsharp', 'fs': 'fsharp', 'fsx': 'fsharp',
-  'js': 'javascript', 'node': 'javascript',
-  'ts': 'typescript',
-  'py': 'python', 'python3': 'python',
-  'rb': 'ruby',
-  'sh': 'bash', 'shell': 'bash',
-  'asm': 'assembly', 'gas': 'assembly',
-  'md': 'markdown',
-  'dot': 'graphviz',
-  'typ': 'typst',
-  'vue': 'vue3', 'vuejs': 'vue3',
-  'next': 'nextjs', 'next.js': 'nextjs',
-  'kt': 'kotlin', 'kts': 'kotlin',
-  'jl': 'julia',
-  'ex': 'elixir', 'exs': 'elixir',
-  'erl': 'erlang',
-  'rkt': 'racket',
-  'pl': 'prolog',
-  'perl5': 'perl',
-  'clj': 'clojure', 'cljs': 'clojure',
-  'ml': 'ocaml',
-  'sqlite': 'sql', 'sqlite3': 'sql',
-  'v': 'vlang',
-  'tailwind': 'tailwindcss', 'tailwind-css': 'tailwindcss',
-  'gd': 'gdscript', 'godot': 'gdscript',
-}
-
-const KNOWN_RUNNERS = new Set([
-  'go', 'assembly', 'c', 'cpp', 'rust', 'zig', 'vlang', 'nim', 'pascal', 'fortran',
-  'python', 'javascript', 'typescript', 'ruby', 'perl', 'php', 'lua', 'r', 'julia', 'dart', 'crystal', 'bash',
-  'java', 'kotlin', 'scala', 'clojure', 'gleam',
-  'csharp', 'fsharp',
-  'haskell', 'ocaml', 'elixir', 'erlang', 'racket', 'lean4', 'coq', 'prolog',
-  'html', 'css', 'scss', 'tsx', 'vue3', 'qml', 'nextjs',
-  'tailwindcss',
-  'markdown', 'mdx', 'latex', 'typst', 'graphviz',
-  'octave',
-  'sql',
-  'gdscript', 'nextflow', 'wdl',
-  'mojo', 'cangjie', 'swift',
-])
-
 const RENDERABLE_RUNNERS = new Set([
   'html',
   'css', 'scss', 'tailwindcss',
@@ -683,12 +631,6 @@ const RENDERABLE_RUNNERS = new Set([
   'latex', 'graphviz', 'dot', 'typst', 'typ',
 ])
 const STYLE_RENDERABLE_RUNNERS = new Set(['css', 'scss', 'tailwindcss'])
-function resolveCodeRunner(lang: string | undefined): string {
-  const requestedLang = (lang || '').trim().split(/\s+/)[0].toLowerCase()
-  const canonical = RUNNER_ALIASES[requestedLang] || requestedLang
-  return KNOWN_RUNNERS.has(canonical) ? canonical : ''
-}
-
 function isRenderableRunner(runner: string): boolean {
   return RENDERABLE_RUNNERS.has(runner)
 }
@@ -699,123 +641,6 @@ function runnerActionLabel(runner: string): string {
 
 function runnerBusyLabel(runner: string): string {
   return isRenderableRunner(runner) ? '渲染中' : '运行中'
-}
-
-function stripFenceMetaQuotes(value: string): string {
-  return value.trim().replace(/^['"]|['"]$/g, '')
-}
-
-function languageFromFileName(fileName: string): string {
-  const basename = fileName.trim().split('/').pop() || ''
-  const extension = basename.includes('.') ? basename.split('.').pop()?.toLowerCase() || '' : ''
-  switch (extension) {
-    case 'c':
-      return 'c'
-    case 'cc':
-    case 'cpp':
-    case 'cxx':
-    case 'h':
-    case 'hpp':
-      return 'cpp'
-    case 'go':
-      return 'go'
-    case 'js':
-      return 'javascript'
-    case 'json':
-      return 'json'
-    case 'md':
-      return 'markdown'
-    case 'ps1':
-      return 'powershell'
-    case 'r':
-      return 'r'
-    case 'ts':
-      return 'typescript'
-    case 'xml':
-    case 'html':
-      return 'html'
-    case 'yaml':
-    case 'yml':
-      return 'yaml'
-    case 'css':
-    case 'scss':
-    case 'vue':
-    case 'tsx':
-    case 'mdx':
-    case 'sql':
-    case 'rs':
-    case 'py':
-    case 'rb':
-    case 'php':
-    case 'lua':
-    case 'dart':
-    case 'kt':
-    case 'swift':
-      return extension === 'rs' ? 'rust'
-        : extension === 'py' ? 'python'
-          : extension === 'rb' ? 'ruby'
-            : extension === 'kt' ? 'kotlin'
-              : extension
-    default:
-      return extension || ''
-  }
-}
-
-function isTruthyFenceOption(value: string): boolean {
-  const normalized = stripFenceMetaQuotes(value).trim().toLowerCase()
-  return normalized === '' || normalized === '1' || normalized === 'true' || normalized === 'yes' || normalized === 'on'
-}
-
-function isFalsyFenceOption(value: string): boolean {
-  const normalized = stripFenceMetaQuotes(value).trim().toLowerCase()
-  return normalized === '0' || normalized === 'false' || normalized === 'no' || normalized === 'off'
-}
-
-function parseFenceRunnable(tokens: string[]): boolean | null {
-  for (const token of tokens) {
-    const normalized = token.trim().toLowerCase()
-    if (normalized === 'run' || normalized === 'render' || normalized === 'runnable') return true
-    if (normalized === 'norun' || normalized === 'no-run' || normalized === 'no-render') return false
-
-    const match = token.match(/^(?:run|render|runnable|runner|executable)=(.+)$/i)
-    if (!match) continue
-    if (isFalsyFenceOption(match[1])) return false
-    if (isTruthyFenceOption(match[1])) return true
-  }
-
-  return null
-}
-
-function parseCodeFenceInfo(info: string | undefined): CodeFenceInfo {
-  const tokens = (info || '').trim().split(/\s+/).filter(Boolean)
-  if (!tokens.length) return { lang: '', fileName: '', runnable: null }
-  const runnable = parseFenceRunnable(tokens)
-
-  const firstToken = tokens[0]
-  const firstLower = firstToken.toLowerCase()
-  if (firstLower === 'file') {
-    const fileName = stripFenceMetaQuotes(tokens[1] || '')
-    const explicitLang = tokens
-      .slice(2)
-      .map((token) => token.match(/^(?:lang|language)=(.+)$/i)?.[1] || '')
-      .find(Boolean)
-    return {
-      lang: explicitLang ? stripFenceMetaQuotes(explicitLang) : languageFromFileName(fileName),
-      fileName,
-      runnable,
-    }
-  }
-
-  const fileToken = tokens
-    .slice(1)
-    .map((token) => token.match(/^(?:file|filename|path)=(.+)$/i)?.[1] || '')
-    .find(Boolean)
-
-  return {
-    lang: firstToken,
-    fileName: fileToken ? stripFenceMetaQuotes(fileToken) : '',
-    runnable,
-  }
 }
 
 function splitHighlightedByLine(highlighted: string): string[] {
@@ -1080,11 +905,10 @@ function renderEditableToolbar(kind: EditableBlockKind, label: string, runner: s
   ].join('')
 }
 
-function renderEditableBlock(kind: EditableBlockKind, source: string, lang = '', fileName = '', runnable = false): string {
+function renderEditableBlock(kind: EditableBlockKind, source: string, lang = '', fileName = '', runner = ''): string {
   const encodedSource = escapeHtml(encodeSource(source))
   const requestedLang = lang.trim().split(/\s+/)[0]
   const { langLabel, validLang } = resolveCodeLanguage(lang)
-  const runner = kind === 'code' && runnable && !fileName ? resolveCodeRunner(requestedLang) : ''
   const editorLang = requestedLang || validLang || runner
   const content = kind === 'code'
     ? renderHighlightedCode(source, validLang)
@@ -1354,11 +1178,12 @@ const marked = new Marked({
   breaks: false,
   renderer: {
     code({ text, lang }) {
-      const { lang: requestedLang, fileName, runnable } = parseCodeFenceInfo(lang)
+      const fence = parseCodeFenceInfo(lang)
+      const { lang: requestedLang, fileName } = fence
       if (requestedLang.toLowerCase() === 'mermaid') {
         return renderMermaidDiagram(text)
       }
-      return renderEditableBlock('code', text, requestedLang, fileName, runnable ?? currentMarkdownRenderOptions.codeRunner)
+      return renderEditableBlock('code', text, requestedLang, fileName, runnerForFence(fence, currentMarkdownRenderOptions.codeRunner))
     },
     image({ href, title, text }) {
       const src = escapeHtml(resolvePublicAssetUrl(href || ''))

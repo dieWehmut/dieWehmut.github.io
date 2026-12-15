@@ -8,6 +8,7 @@ import test from 'node:test'
 import { runInNewContext } from 'node:vm'
 import ts from 'typescript'
 import { createSmokeRunner } from './sandkasten-smoke.mjs'
+import { parseCodeFenceInfo, runnerForFence } from '../src/utils/codeFence.mjs'
 
 const read = (file) => fs.readFileSync(new URL('../' + file, import.meta.url), 'utf8')
 const compiled = ts.transpileModule(read('src/utils/codeRunner.ts'), {
@@ -54,6 +55,18 @@ function runner(replies = [], backendApiUrl = base + '/') {
     calls, delays,
   }
 }
+
+test('Markdown code fences opt in per article or per block and exclude attachments', () => {
+  const resolve = (info, article = false) => runnerForFence(parseCodeFenceInfo(info), article)
+  assert.equal(resolve('py'), '')
+  assert.equal(resolve('py', true), 'python')
+  assert.equal(resolve('C++ runnable'), 'cpp')
+  assert.equal(resolve('js run=true'), 'javascript')
+  assert.equal(resolve('dot render'), 'graphviz')
+  for (const info of ['go no-run', 'python runner=off', 'file input.py lang=python', 'ts file="index.ts"', 'mermaid', 'unknown']) {
+    assert.equal(resolve(info, true), '', info)
+  }
+})
 
 test('anonymous JSON submit carries files and stdin, then polls only the submitted job with backoff', async () => {
   const { run, calls, delays } = runner([
