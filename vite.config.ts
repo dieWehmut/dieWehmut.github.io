@@ -6,6 +6,7 @@ import { defineConfig, type Plugin, type PreviewServer, type ViteDevServer } fro
 import vue from '@vitejs/plugin-vue'
 import tailwindcss from '@tailwindcss/vite'
 import { siteConfig } from './src/data/site/config'
+import { runnablePostIds } from './scripts/runnable-post-pages.mjs'
 import { probeInfraUrl } from './scripts/infra-status-snapshot.mjs'
 import {
   collectMarkdownImageReferences,
@@ -35,14 +36,31 @@ function toWatchPattern(filePath: string): string {
   return filePath.replace(/\\/g, '/')
 }
 
-function copy404Plugin(): Plugin {
+function pagesEntryPlugin(): Plugin {
+  let docsRoot: string
   return {
-    name: 'vite-copy-404',
-    closeBundle() {
-      const distIndex = path.resolve(__dirname, 'dist', 'index.html')
-      const dist404 = path.resolve(__dirname, 'dist', '404.html')
-      if (fs.existsSync(distIndex)) {
-        fs.copyFileSync(distIndex, dist404)
+    name: 'pages-html-entries',
+    apply: 'build',
+    enforce: 'post',
+    configResolved(config) {
+      docsRoot = path.resolve(config.root, 'src/data/docs')
+    },
+    generateBundle(_, bundle) {
+      const index = bundle['index.html']
+      if (index?.type !== 'asset') return
+
+      // Read the same generated index as the router without making it a
+      // config dependency that restarts the dev server on every article edit.
+      const source = fs.readFileSync(path.join(docsRoot, 'generated.ts'), 'utf8')
+      const json = source.match(/^export const generatedDocMeta: GeneratedDocMeta\[\] = (\[[\s\S]*\]) as GeneratedDocMeta\[\]$/m)
+      if (!json) throw new Error('Unable to parse generated document metadata.')
+      const posts = runnablePostIds(docsRoot, JSON.parse(json[1]))
+
+      // Reuse Vite's final HTML, including base-aware asset URLs. The article
+      // itself stays in its lazy-loaded chunk.
+      const entries = ['404.html', ...posts.map((id) => `post/${id}/index.html`)]
+      for (const fileName of entries) {
+        this.emitFile({ type: 'asset', fileName, source: index.source })
       }
     },
   }
@@ -707,7 +725,7 @@ function pingProxy(): Plugin {
 }
 
 export default defineConfig({
-  plugins: [vue(), tailwindcss(), pingProxy(), captureEditPlugin(), markdownHotReloadPlugin(), copy404Plugin()],
+  plugins: [vue(), tailwindcss(), pingProxy(), captureEditPlugin(), markdownHotReloadPlugin(), pagesEntryPlugin()],
   resolve: {
     alias: {
       '@assets': path.resolve(__dirname, 'src/assets'),
