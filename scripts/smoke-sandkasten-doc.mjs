@@ -1,11 +1,14 @@
 import fs from 'node:fs'
 import path from 'node:path'
+import { createSmokeRunner } from './sandkasten-smoke.mjs'
 
 const root = path.resolve(import.meta.dirname, '..')
 const docPath = process.env.SANDKASTEN_DOC_PATH ||
   path.join(root, 'src/data/docs/posts/testSandkasten.md')
-const apiUrl = (process.env.VITE_CODE_RUNNER_API_URL || process.env.CODE_RUNNER_API_URL || 'http://127.0.0.1:8080').replace(/\/+$/, '')
-const waitTimeoutMs = Number(process.env.SANDKASTEN_DOC_SMOKE_WAIT_TIMEOUT_MS || 180000)
+const { run, base } = createSmokeRunner({
+  apiUrl: process.env.VITE_CODE_RUNNER_API_URL || process.env.CODE_RUNNER_API_URL,
+  timeoutMs: Number(process.env.SANDKASTEN_DOC_SMOKE_WAIT_TIMEOUT_MS || 180000),
+})
 
 const languageAliases = {
   golang: 'go',
@@ -63,17 +66,6 @@ const selected = new Set(
     .map((item) => normalizeLanguage(item))
     .filter(Boolean),
 )
-
-const terminalStatuses = new Set([
-  'JOB_STATUS_SUCCEEDED',
-  'JOB_STATUS_COMPILE_FAILED',
-  'JOB_STATUS_RUNTIME_FAILED',
-  'JOB_STATUS_TIME_LIMIT_EXCEEDED',
-  'JOB_STATUS_MEMORY_LIMIT_EXCEEDED',
-  'JOB_STATUS_OUTPUT_LIMIT_EXCEEDED',
-  'JOB_STATUS_CANCELED',
-  'JOB_STATUS_SYSTEM_ERROR',
-])
 
 const knownRunners = new Set([
   'go', 'assembly', 'c', 'cpp', 'rust', 'zig', 'vlang', 'nim', 'pascal', 'fortran',
@@ -208,47 +200,6 @@ function outputLooksRenderable(entry, stdout) {
   }
 }
 
-function summarize(value, limit = 180) {
-  const normalized = String(value || '').replace(/\0/g, '\\0').replace(/\n/g, '\\n')
-  return JSON.stringify(normalized.length > limit ? `${normalized.slice(0, limit)}...` : normalized)
-}
-
-function sleep(ms) {
-  return new Promise((resolve) => setTimeout(resolve, ms))
-}
-
-async function readJson(response) {
-  return await response.json().catch(() => null)
-}
-
-async function runEntry(entry, files) {
-  const headers = { 'content-type': 'application/json' }
-
-  const response = await fetch(`${apiUrl}/v1/${encodeURIComponent(entry.language)}/run`, {
-    method: 'POST',
-    credentials: 'omit',
-    headers,
-    body: JSON.stringify({
-      source: entry.source,
-      files,
-      wait: true,
-      waitTimeoutMs,
-    }),
-  })
-
-  let body = await readJson(response)
-  if (!response.ok) return { response, body }
-
-  for (let attempt = 0; body?.jobId && !terminalStatuses.has(body.status) && attempt < 360; attempt += 1) {
-    await sleep(500)
-    const pollResponse = await fetch(`${apiUrl}/v1/jobs/${encodeURIComponent(body.jobId)}`, { credentials: 'omit' })
-    body = await readJson(pollResponse)
-    if (!pollResponse.ok) return { response: pollResponse, body }
-  }
-
-  return { response, body }
-}
-
 const entries = parseFences(fs.readFileSync(docPath, 'utf8'))
 const runnableEntries = entries
   .map((entry, index) => ({ entry, index, files: collectAdjacentFiles(entries, index) }))
@@ -262,20 +213,17 @@ if (runnableEntries.length === 0) {
 let failures = 0
 for (const [runIndex, item] of runnableEntries.entries()) {
   const { entry, files } = item
-  const { response, body } = await runEntry(entry, files)
-  const status = body?.status || `HTTP_${response.status}`
-  const stdout = String(body?.stdout || '')
-  const stderr = [body?.compileStderr || '', body?.stderr || '', body?.errorMessage || ''].filter(Boolean).join('\n')
-  const ok = response.ok && status === 'JOB_STATUS_SUCCEEDED' && outputLooksRenderable(entry, stdout)
+  const { status, stdout = '' } = await run({ language: entry.language, source: entry.source, files })
+  const ok = status === 'JOB_STATUS_SUCCEEDED' && outputLooksRenderable(entry, stdout)
 
   console.log(
     `${ok ? 'OK  ' : 'FAIL'} ${String(runIndex + 1).padStart(2, '0')}/${runnableEntries.length} ` +
     `${entry.title} [${entry.rawLanguage || entry.language}->${entry.language}] ${status} ` +
-    `stdout=${summarize(stdout)}${stderr ? ` stderr=${summarize(stderr, 240)}` : ''}`,
+    `stdoutBytes=${Buffer.byteLength(stdout)}`,
   )
 
   if (!ok) failures += 1
 }
 
-console.log(`RESULT total=${runnableEntries.length} failures=${failures} api=${apiUrl}`)
+console.log(`RESULT total=${runnableEntries.length} failures=${failures} api=${base}`)
 process.exitCode = failures ? 1 : 0

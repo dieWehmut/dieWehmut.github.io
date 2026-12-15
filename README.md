@@ -84,6 +84,12 @@ pnpm dev
 
 请为 `https://diewehmut.github.io` 允许跨域 JSON 请求，支持 `OPTIONS` 预检、`POST`、`GET` 和 `Content-Type` 请求头。错误响应也需返回跨域许可，并通过 `Access-Control-Expose-Headers: Retry-After` 公开冷却时间。
 
+运行 `pnpm test:code-runner` 可离线检查请求、跨域许可、任务进度和限频提示。联调时，`runner:smoke` 按本站来源发起 Go 和 Python 请求，默认访问本机服务。下列命令显式指定线上服务。可用 `SANDKASTEN_SMOKE_ORIGIN` 覆盖测试来源。
+
+```bash
+VITE_CODE_RUNNER_API_URL=https://code.diesw.tech pnpm runner:smoke
+```
+
 ## 内容位置
 
 | 内容 | 位置 | 格式 |

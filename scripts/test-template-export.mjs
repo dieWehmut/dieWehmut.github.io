@@ -69,6 +69,11 @@ const legacyMatches = walk(output).filter((file) => {
   const content = fs.readFileSync(file, 'utf8').toLowerCase()
   return content.includes(legacyRepository) || content.includes(legacyBadge)
 })
+const runnerLeaks = walk(output).filter((file) => {
+  if (!textPattern.test(file) && !file.endsWith('.env.example')) return false
+  return /https:\/\/code\.diesw\.tech|(?:VITE_CODE_RUNNER|SANDKASTEN)_API_TOKEN|backendToken/.test(fs.readFileSync(file, 'utf8'))
+})
+const starterConfig = fs.readFileSync(path.join(output, 'src/data/site/config.ts'), 'utf8')
 const rootReadme = fs.readFileSync(path.join(output, 'README.md'), 'utf8')
 const translatedReadmeSources = ['README.en.md', 'README.ja.md', 'README.zh-TW.md']
   .map((file) => fs.readFileSync(path.join(output, 'docs', file), 'utf8'))
@@ -133,6 +138,9 @@ process.stderr.write(validation.stderr)
 if (validation.status !== 0) process.exit(validation.status || 1)
 
 const checks = [
+  ['starter has no personal runner endpoint or client-token settings', runnerLeaks.length === 0],
+  ['starter runner remains opt-in', starterConfig.includes("backendApiUrl: configuredRunnerUrl || ''") && !starterConfig.includes('allowAnonymous: true')],
+  ['starter retains the offline runner suite', packageJson.scripts?.['test:code-runner'] && fs.existsSync(path.join(output, 'scripts/sandkasten-smoke.mjs'))],
   ['package is vorlage', packageJson.name === 'vorlage'],
   ['lockfile is vorlage', packageLock.name === 'vorlage' && packageLock.packages?.['']?.name === 'vorlage'],
   ['source-only fixture scripts removed', !packageJson.scripts?.['test:markdown-render'] && !packageJson.scripts?.['test:console-avatar'] && !packageJson.scripts?.['test:project-data'] && !packageJson.scripts?.['test:console'] && !packageJson.scripts?.['runner:smoke:docs']],

@@ -1,8 +1,13 @@
 import assert from 'node:assert/strict'
+import { execFile } from 'node:child_process'
 import fs from 'node:fs'
+import { createServer } from 'node:http'
+import { fileURLToPath } from 'node:url'
+import { promisify } from 'node:util'
 import test from 'node:test'
 import { runInNewContext } from 'node:vm'
 import ts from 'typescript'
+import { createSmokeRunner } from './sandkasten-smoke.mjs'
 
 const read = (file) => fs.readFileSync(new URL('../' + file, import.meta.url), 'utf8')
 const compiled = ts.transpileModule(read('src/utils/codeRunner.ts'), {
@@ -184,4 +189,88 @@ test('missing or credential-bearing URLs and incomplete Go examples never leave 
   const { run, calls } = runner()
   assert.equal((await run({ language: 'go', source: 'package main' })).status, 'unsupported')
   assert.equal(calls.length, 0)
+})
+
+async function localApi(t, respond) {
+  const server = createServer(respond)
+  await new Promise((resolve, reject) => {
+    server.once('error', reject)
+    server.listen(0, '127.0.0.1', resolve)
+  })
+  t.after(() => new Promise((resolve) => {
+    server.close(resolve)
+    server.closeAllConnections()
+  }))
+  return 'http://127.0.0.1:' + server.address().port
+}
+
+test('smoke command verifies browser-origin CORS, JSON submissions and GET polls against a local API', async (t) => {
+  const origin = new URL(read('src/data/site/config.ts').match(/siteUrl:\s*['"]([^'"]+)/)[1]).origin
+  const requests = []
+  const apiUrl = await localApi(t, async (req, res) => {
+    let payload = ''
+    for await (const chunk of req) payload += chunk
+    requests.push({ method: req.method, path: req.url, headers: req.headers, payload })
+    res.setHeader('Access-Control-Allow-Origin', origin)
+    if (req.method === 'OPTIONS') {
+      res.setHeader('Access-Control-Allow-Methods', 'GET, POST')
+      res.setHeader('Access-Control-Allow-Headers', 'Content-Type')
+      res.writeHead(204).end()
+      return
+    }
+    const jobId = req.url.startsWith('/v1/go/') || req.url.endsWith('/go') ? 'go' : 'python'
+    const stdout = jobId === 'go' ? 'sandkasten-smoke {"runner":"sandkasten"}\n' : 'sandkasten-smoke 42\n'
+    res.setHeader('Content-Type', 'application/json')
+    res.end(JSON.stringify(req.method === 'POST' ? { ...queued, jobId } : { ...success, jobId, stdout }))
+  })
+  const cli = fileURLToPath(new URL('./smoke-code-runner.mjs', import.meta.url))
+  const { stdout } = await promisify(execFile)(process.execPath, [cli], {
+    env: { VITE_CODE_RUNNER_API_URL: apiUrl }, timeout: 15000,
+  })
+  assert.ok(stdout.includes(origin))
+  assert.deepEqual(requests.map((req) => req.method + ' ' + req.path), [
+    'OPTIONS /v1/go/run', 'POST /v1/go/run', 'GET /v1/jobs/go',
+    'OPTIONS /v1/python/run', 'POST /v1/python/run', 'GET /v1/jobs/python',
+  ])
+  for (const { method, headers, payload } of requests) {
+    assert.equal(headers.origin, origin)
+    assert.equal(headers.authorization, undefined)
+    assert.equal(headers.cookie, undefined)
+    if (method === 'OPTIONS') {
+      assert.equal(headers['access-control-request-method'], 'POST')
+      assert.equal(headers['access-control-request-headers'], 'content-type')
+    }
+    if (method === 'POST') {
+      assert.equal(headers['content-type'], 'application/json')
+      const body = JSON.parse(payload)
+      assert.equal(body.stdin, '')
+      assert.equal(body.wait, false)
+      assert.ok(body.source.includes('sandkasten-smoke'))
+    } else {
+      assert.equal(headers['content-type'], undefined)
+    }
+  }
+})
+
+test('smoke stops before sending code on a failed preflight and suppresses HTTP error bodies', async (t) => {
+  const origin = 'https://site.example'
+  const methods = []
+  let allowPost = false
+  const apiUrl = await localApi(t, (req, res) => {
+    methods.push(req.method)
+    res.setHeader('Access-Control-Allow-Origin', origin)
+    if (req.method === 'OPTIONS') {
+      res.setHeader('Access-Control-Allow-Headers', 'content-type')
+      if (allowPost) res.setHeader('Access-Control-Allow-Methods', 'POST')
+      res.writeHead(204).end()
+      return
+    }
+    res.writeHead(429).end('private error details')
+  })
+  const { run } = createSmokeRunner({ apiUrl, origin })
+  await assert.rejects(run(request), /preflight/)
+  assert.deepEqual(methods, ['OPTIONS'])
+  allowPost = true
+  await assert.rejects(run(request), { message: 'POST HTTP 429 (Retry-After not exposed)' })
+  assert.deepEqual(methods, ['OPTIONS', 'OPTIONS', 'POST'])
 })
