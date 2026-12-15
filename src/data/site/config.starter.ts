@@ -13,13 +13,8 @@ import templateIdentity from './template-identity.json'
  * of silently shipping an incomplete `config.ts` to every fork.
  */
 
-type CodeRunnerEnv = {
-  VITE_CODE_RUNNER_API_URL?: string
-  VITE_CODE_RUNNER_API_TOKEN?: string
-}
-
-const viteEnv = (import.meta.env || {}) as CodeRunnerEnv
-const processEnv = typeof process === 'undefined' ? {} : process.env
+const configuredRunnerUrl = import.meta.env?.VITE_CODE_RUNNER_API_URL?.trim()
+  || (typeof process !== 'undefined' && process.env.VITE_CODE_RUNNER_API_URL?.trim())
 
 export const siteConfig: SiteConfig = {
   // --- Identity ---
@@ -53,8 +48,7 @@ export const siteConfig: SiteConfig = {
 
   // --- Code Runner ---
   codeRunner: {
-    backendApiUrl: viteEnv.VITE_CODE_RUNNER_API_URL || processEnv.VITE_CODE_RUNNER_API_URL || '',
-    backendToken: viteEnv.VITE_CODE_RUNNER_API_TOKEN || processEnv.VITE_CODE_RUNNER_API_TOKEN || '',
+    backendApiUrl: configuredRunnerUrl || '',
   },
 
   // --- Social Links ---

@@ -1,12 +1,5 @@
 const apiUrl = (process.env.VITE_CODE_RUNNER_API_URL || 'http://127.0.0.1:8080').replace(/\/+$/, '')
-const token = process.env.VITE_CODE_RUNNER_API_TOKEN || ''
-
-const headers = {
-  'content-type': 'text/plain;charset=UTF-8',
-}
-if (token) {
-  headers.authorization = `Bearer ${token}`
-}
+const headers = { 'content-type': 'application/json' }
 
 function isTerminal(status) {
   return [
@@ -32,6 +25,7 @@ async function readJson(response) {
 async function runLanguage({ language, source, expectedStdout }) {
   const response = await fetch(`${apiUrl}/v1/${language}/run`, {
     method: 'POST',
+    credentials: 'omit',
     headers,
     body: JSON.stringify({
       source,
@@ -46,7 +40,7 @@ async function runLanguage({ language, source, expectedStdout }) {
   }
   for (let attempt = 0; body?.jobId && !isTerminal(body.status) && attempt < 120; attempt += 1) {
     await sleep(500)
-    const pollResponse = await fetch(`${apiUrl}/v1/jobs/${encodeURIComponent(body.jobId)}`, { headers })
+    const pollResponse = await fetch(`${apiUrl}/v1/jobs/${encodeURIComponent(body.jobId)}`, { credentials: 'omit' })
     body = await readJson(pollResponse)
     if (!pollResponse.ok) {
       throw new Error(`Sandkasten job poll returned ${pollResponse.status}: ${JSON.stringify(body)}`)

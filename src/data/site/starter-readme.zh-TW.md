@@ -68,16 +68,15 @@ pnpm dev
 2. `Source` 選擇 `GitHub Actions`
 3. 如果不是 `YOUR_USERNAME.github.io` 倉庫，網址會是 `https://YOUR_USERNAME.github.io/YOUR_REPO/`
 
-## Go 程式碼執行
+## 程式碼執行
 
 模板統一透過 Sandkasten HTTP API 執行程式碼：
 
 ```env
 VITE_CODE_RUNNER_API_URL=https://your-sandkasten-api.example.com
-VITE_CODE_RUNNER_API_TOKEN=
 ```
 
-Vite 會把這些值寫進公開的前端 JavaScript，`VITE_CODE_RUNNER_API_TOKEN` 不應放私密服務端 token。
+此公開設定預設為空白，請使用自己的 HTTPS 網址，勿在網址中夾帶憑證。瀏覽器不會傳送 API 權杖或 Cookie。請透過 CORS 允許網站來源與 `Content-Type`，並在 HTTP 429 回應中公開 `Retry-After`。
 
 ## Infra 狀態探測
 

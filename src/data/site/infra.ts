@@ -17,7 +17,7 @@ const initialInfra: InfraEntry[] = [
   { name: 'NixOS', key: 'nixos', date: '2026-07-07', icon: 'nixos.svg' },
   { name: 'AI Router', key: 'ai2', url: 'https://sub2api.diesw.tech', date: '2026-06-08', icon: 'sub2api.png' },
   { name: 'CodexManager', key: 'ai', url: 'https://codex.diesw.tech', date: '2026-06-11', icon: 'codex-manager.png' },
-  { name: 'Sandkasten', key: 'sandkasten', url: 'https://run.diesw.tech', date: '2026-06-10', icon: 'sandkasten.svg' },
+  { name: 'Sandkasten', key: 'sandkasten', url: 'https://code.diesw.tech', date: '2026-06-10', icon: 'sandkasten.svg' },
   { name: 'VPS Net', key: 'vps', url: 'https://dashboard.netmaker.hc-dsw-nexus.me', date: '2026-04-10', icon: 'netmaker.png' },
   { name: 'Plex', key: 'plex', url: 'https://plex.diesw.tech', date: '2026-06-15', icon: 'plex.svg' },
   { name: 'Music Station', key: 'music', url: 'https://music.diesw.tech', date: '2026-06-15', icon: 'navidrome.png' },

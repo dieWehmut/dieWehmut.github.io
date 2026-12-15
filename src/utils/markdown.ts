@@ -56,6 +56,7 @@ import {
   isDisplayMathOpeningBoundary,
 } from './mathDelimiters.mjs'
 import { getPublicAssetUrlCandidates, resolvePublicAssetUrl, retryPublicAssetImage } from './publicAssets'
+import siteConfig from '../data/site/config'
 import { runCode, type RunProgressStatus, type RunResult, type RunStatus } from './codeRunner'
 import { ensureGiscusLogin, getGiscusAuthState } from './giscusAuth'
 import { suspendPointerEffects } from '../composables/useBackgroundPreference'
@@ -2271,7 +2272,7 @@ export function bindMarkdownInteractions(root: ParentNode | null | undefined): (
   }
 
   const ensureGiscusLoginForRun = async (block: HTMLElement) => {
-    if (getGiscusAuthState().authenticated) return
+    if (siteConfig.codeRunner.allowAnonymous || getGiscusAuthState().authenticated) return
     setRunOutputPending(block, 'authenticating')
     await ensureGiscusLogin()
   }

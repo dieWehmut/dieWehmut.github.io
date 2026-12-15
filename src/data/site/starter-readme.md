@@ -315,6 +315,10 @@ pnpm build
 pnpm preview
 ```
 
+## 代码运行
+
+模板默认不连接运行服务。要启用 Sandkasten，请把仓库变量 `VITE_CODE_RUNNER_API_URL` 设为自己的 HTTPS API 地址，并在需要的文章中设置 `codeRunner: true`。该地址会公开，不能包含凭证。浏览器不会向 API 发送令牌或 Cookie。请通过 CORS 允许本站来源和 `Content-Type`，并为 HTTP 429 响应公开 `Retry-After`。
+
 ## Infra 页面探测
 
 Infra 探测会跟随重定向。上游最终 HTTP 状态为 `2xx`、`401`、`403` 或 `429` 时显示 `Online`，收到 `404` 或 `5xx` 等明确的失败响应时显示 `Offline`。CORS、DNS、TLS 或超时可能导致本轮探测无法判定。

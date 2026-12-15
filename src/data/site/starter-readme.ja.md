@@ -68,16 +68,15 @@ pnpm dev
 2. `Source` を `GitHub Actions` に設定する
 3. project Pages の場合、URL は `https://YOUR_USERNAME.github.io/YOUR_REPO/` になります
 
-## Go コード実行
+## コード実行
 
 テンプレートは Sandkasten HTTP API でコードを実行します。
 
 ```env
 VITE_CODE_RUNNER_API_URL=https://your-sandkasten-api.example.com
-VITE_CODE_RUNNER_API_TOKEN=
 ```
 
-Vite はこれらの値を公開 JavaScript に埋め込むため、`VITE_CODE_RUNNER_API_TOKEN` に非公開のサーバー token を入れないでください。
+初期状態では URL は空です。公開される設定のため、認証情報を含まない独自の HTTPS URL を指定してください。ブラウザは API トークンや Cookie を送りません。CORS でサイトのオリジンと `Content-Type` を許可し、HTTP 429 のときは `Retry-After` を公開してください。
 
 ## コマンド
 

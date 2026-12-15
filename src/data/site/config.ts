@@ -8,17 +8,11 @@ import templateIdentity from './template-identity.json'
 // scripts/generate-capture.mjs 从私有 assets 仓库拷进 public/，本地与 CI 同路。
 const consoleIcon = '/capture-assets/site/icon.png'
 
-type CodeRunnerEnv = {
-  VITE_CODE_RUNNER_API_URL?: string
-  VITE_CODE_RUNNER_API_TOKEN?: string
-  DEV?: boolean
-}
-
-const viteEnv = (import.meta.env || {}) as CodeRunnerEnv
-const processEnv = typeof process === 'undefined' ? {} : process.env
-const codeRunnerApiUrl = viteEnv.VITE_CODE_RUNNER_API_URL || processEnv.VITE_CODE_RUNNER_API_URL || ''
-const codeRunnerApiToken = viteEnv.VITE_CODE_RUNNER_API_TOKEN || processEnv.VITE_CODE_RUNNER_API_TOKEN || ''
-const isDevRuntime = viteEnv.DEV === true || processEnv.NODE_ENV === 'development'
+const configuredRunnerUrl = import.meta.env?.VITE_CODE_RUNNER_API_URL?.trim()
+  || (typeof process !== 'undefined' && process.env.VITE_CODE_RUNNER_API_URL?.trim())
+const publicRunnerUrl = 'https://code.diesw.tech'
+const isDevRuntime = import.meta.env?.DEV || (typeof process !== 'undefined' && process.env.NODE_ENV === 'development')
+const codeRunnerApiUrl = configuredRunnerUrl || (isDevRuntime ? 'http://127.0.0.1:8080' : publicRunnerUrl)
 
 /**
  * Site-wide personal configuration.
@@ -79,8 +73,8 @@ export const siteConfig: SiteConfig = {
 
   // --- Code Runner ---
   codeRunner: {
-    backendApiUrl: codeRunnerApiUrl || (isDevRuntime ? 'http://127.0.0.1:8080' : ''),
-    backendToken: codeRunnerApiToken,
+    backendApiUrl: codeRunnerApiUrl,
+    allowAnonymous: codeRunnerApiUrl.replace(/\/+$/, '') === publicRunnerUrl,
   },
 
   // --- Social Links ---

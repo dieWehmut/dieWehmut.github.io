@@ -338,12 +338,9 @@ async function runInBackend(
     const headers: Record<string, string> = {
       'content-type': 'application/json;charset=UTF-8',
     }
-    if (siteConfig.codeRunner.backendToken) {
-      headers.authorization = `Bearer ${siteConfig.codeRunner.backendToken}`
-    }
-
     const submitResponse = await fetch(`${apiUrl}/v1/${encodeURIComponent(language)}/run`, {
       method: 'POST',
+      credentials: 'omit',
       headers,
       body: JSON.stringify({
         source,
@@ -389,7 +386,7 @@ async function runInBackend(
 
       await sleep(Math.min(pollDelayMs, Math.max(0, backendTimeoutMs - elapsedMs)), controller.signal)
       const pollResponse = await fetch(`${apiUrl}/v1/jobs/${encodeURIComponent(job.jobId)}`, {
-        headers,
+        credentials: 'omit',
         signal: controller.signal,
       })
       const pollBody = await readBackendBody(pollResponse)

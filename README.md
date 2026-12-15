@@ -54,7 +54,7 @@
 | UI 组件 | Element Plus |
 | 样式 | SCSS |
 | 内容 | Markdown + frontmatter |
-| 代码运行 | [Sandkasten](https://github.com/dieWehmut/sandkasten)（58 种运行时） |
+| 代码运行 | [Sandkasten](https://github.com/dieWehmut/sandkasten)（可用语言以服务端为准） |
 | 部署 | GitHub Actions → GitHub Pages |
 
 ## 开发
@@ -70,13 +70,15 @@ pnpm build
 
 ## 代码运行
 
-本站使用 [Sandkasten](https://github.com/dieWehmut/sandkasten) 后端运行代码，支持 58 种语言 / 运行时。本地联调时先启动 Sandkasten API，再运行本站：
+开启 `codeRunner: true` 的文章可在代码块中运行示例。点击运行时，浏览器会把当前源码、标准输入与附属文件提交给 [Sandkasten](https://code.diesw.tech)。请勿在示例中填写密钥或隐私数据。服务端决定可以使用的语言。
+
+生产站默认连接 `https://code.diesw.tech`，仅该地址允许直接运行。评论登录、其他运行服务的 Giscus 登录流程与文章开关保持独立。前端请求不携带令牌和 Cookie。仓库变量 `VITE_CODE_RUNNER_API_URL` 可覆盖地址，它会公开，不能包含任何凭证。
+
+本地开发默认连接 `http://127.0.0.1:8080`。先启动本地 Sandkasten，再运行下列命令。
 
 ```bash
-VITE_CODE_RUNNER_API_URL=http://127.0.0.1:8080 pnpm dev
+pnpm dev
 ```
-
-线上 GitHub Pages 需要把仓库变量 `VITE_CODE_RUNNER_API_URL` 设为 HTTPS Sandkasten API 地址；`VITE_CODE_RUNNER_API_TOKEN` 会被打进前端产物，只能放公开的客户端 token。
 
 ## 内容位置
 

@@ -171,7 +171,7 @@ export interface SiteConfig {
   enableProject: boolean
   codeRunner: {
     backendApiUrl: string
-    backendToken: string
+    allowAnonymous?: boolean
   }
   links: SiteLink[]
   console?: ConsoleSiteConfig

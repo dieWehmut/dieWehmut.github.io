@@ -68,16 +68,15 @@ Required GitHub setting:
 2. Set `Source` to `GitHub Actions`
 3. For project repositories, use `https://YOUR_USERNAME.github.io/YOUR_REPO/`
 
-## Go Code Runner
+## Code runner
 
 The template runs code through a Sandkasten HTTP API:
 
 ```env
 VITE_CODE_RUNNER_API_URL=https://your-sandkasten-api.example.com
-VITE_CODE_RUNNER_API_TOKEN=
 ```
 
-Vite embeds these values in public JavaScript, so `VITE_CODE_RUNNER_API_TOKEN` must not contain a private server token.
+The URL is public and empty by default. Use your own HTTPS endpoint, with no credentials in the URL. The browser sends no API token or cookies. Allow your site origin and the `Content-Type` header in CORS, and expose `Retry-After` for HTTP 429 responses.
 
 ## Infra status probing
 

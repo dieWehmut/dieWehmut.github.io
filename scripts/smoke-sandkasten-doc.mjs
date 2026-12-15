@@ -5,7 +5,6 @@ const root = path.resolve(import.meta.dirname, '..')
 const docPath = process.env.SANDKASTEN_DOC_PATH ||
   path.join(root, 'src/data/docs/posts/testSandkasten.md')
 const apiUrl = (process.env.VITE_CODE_RUNNER_API_URL || process.env.CODE_RUNNER_API_URL || 'http://127.0.0.1:8080').replace(/\/+$/, '')
-const token = process.env.VITE_CODE_RUNNER_API_TOKEN || process.env.SANDKASTEN_API_TOKEN || ''
 const waitTimeoutMs = Number(process.env.SANDKASTEN_DOC_SMOKE_WAIT_TIMEOUT_MS || 180000)
 
 const languageAliases = {
@@ -224,10 +223,10 @@ async function readJson(response) {
 
 async function runEntry(entry, files) {
   const headers = { 'content-type': 'application/json' }
-  if (token) headers.authorization = `Bearer ${token}`
 
   const response = await fetch(`${apiUrl}/v1/${encodeURIComponent(entry.language)}/run`, {
     method: 'POST',
+    credentials: 'omit',
     headers,
     body: JSON.stringify({
       source: entry.source,
@@ -242,7 +241,7 @@ async function runEntry(entry, files) {
 
   for (let attempt = 0; body?.jobId && !terminalStatuses.has(body.status) && attempt < 360; attempt += 1) {
     await sleep(500)
-    const pollResponse = await fetch(`${apiUrl}/v1/jobs/${encodeURIComponent(body.jobId)}`, { headers })
+    const pollResponse = await fetch(`${apiUrl}/v1/jobs/${encodeURIComponent(body.jobId)}`, { credentials: 'omit' })
     body = await readJson(pollResponse)
     if (!pollResponse.ok) return { response: pollResponse, body }
   }
