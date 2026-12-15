@@ -2173,6 +2173,10 @@ export function bindMarkdownInteractions(root: ParentNode | null | undefined): (
         return '超时'
       case 'unsupported':
         return '不支持'
+      case 'rate_limited':
+        return '请求过于频繁'
+      case 'canceled':
+        return '已取消'
       default:
         return ''
     }

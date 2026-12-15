@@ -80,6 +80,10 @@ pnpm build
 pnpm dev
 ```
 
+前端以 JSON 提交 `POST /v1/{language}/run`，设置 `wait: false`，通过 `GET /v1/jobs/{jobId}` 查看进度和结果。任务取消时页面显示已取消。遇到 HTTP 429 时，页面按 `Retry-After` 暂停提交和查询，无法读取时默认等待 5 秒。页面不会自动重交任务。
+
+请为 `https://diewehmut.github.io` 允许跨域 JSON 请求，支持 `OPTIONS` 预检、`POST`、`GET` 和 `Content-Type` 请求头。错误响应也需返回跨域许可，并通过 `Access-Control-Expose-Headers: Retry-After` 公开冷却时间。
+
 ## 内容位置
 
 | 内容 | 位置 | 格式 |

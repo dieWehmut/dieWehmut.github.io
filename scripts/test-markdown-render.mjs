@@ -18,7 +18,7 @@ const headingNavigation = fs.existsSync(path.join(root, 'src/utils/headingNaviga
 const router = read('src/router.ts')
 const scrollSpy = read('src/components/system/ScrollSpySidebar.vue')
 const markdownContent = read('src/components/content/MarkdownContent.vue')
-const cognitiveScience = read('src/data/docs/notes/CognitiveScience.md')
+const cognitiveScience = read('src/data/docs/notes/cognitiveScience.md')
 let normalizeMermaidSource = null
 try {
   ;({ normalizeMermaidSource } = await import(
@@ -115,10 +115,12 @@ const checks = [
   ['progressive render shares heading registry', /headingIds/.test(markdownContent) && /headingIds/.test(markdown)],
   ['router defers hash scrolling', !/return\s+\{\s*el:\s*to\.hash/.test(router) && /to\.hash/.test(router)],
   ['sidebar retries route hashes', /route\.hash/.test(scrollSpy) && /MutationObserver/.test(scrollSpy) && /resolveHeading/.test(scrollSpy)],
+  ['only configured anonymous runs may skip Giscus', markdown.includes('if (siteConfig.codeRunner.allowAnonymous || getGiscusAuthState().authenticated) return') && markdown.includes('await ensureGiscusLogin()') && markdown.includes('await ensureGiscusLoginForRun(block)')],
+  ['runner states label throttled and canceled jobs', markdown.includes("case 'rate_limited':") && markdown.includes("case 'canceled':") && styles.includes('data-status="rate_limited"') && styles.includes('data-status="canceled"')],
   ['fullscreen sits between run and edit', toolbarOrder.every((index) => index >= 0) && toolbarOrder[0] < toolbarOrder[1] && toolbarOrder[1] < toolbarOrder[2]],
   ['fullscreen action is delegated', /action\s*===\s*['"]fullscreen['"]/.test(markdown) && /is-fullscreen/.test(markdown)],
   ['fullscreen releases the page it locked', /body\.style\.overflow/.test(markdown) && /removeEventListener\(['"]keydown['"], onFullscreenKeydown\)/.test(markdown) && /cleanupHandlers\.push\(releaseFullscreen\)/.test(markdown)],
-  ['fullscreen overrides the editor height clamp', /\.md-editable-block\.is-fullscreen[\s\S]*?height:\s*auto\s*!important/.test(styles) && /\.md-editable-block\.is-fullscreen \.md-code-preview\s*\{\s*max-height:\s*none/.test(styles)],
+  ['fullscreen overrides the editor height clamp', /\.md-editable-block\.is-fullscreen \.md-editable-content\s*\{[^}]*height:\s*auto\s*!important/.test(styles) && /\.md-editable-block\.is-fullscreen \.md-code-preview\s*\{[^}]*max-height:\s*none/.test(styles)],
   ['fullscreen button is desktop only but never traps', /\.md-editable-action--fullscreen\s*\{\s*display:\s*none/.test(narrowStyles) && /\.is-fullscreen \.md-editable-action--fullscreen\s*\{\s*display:\s*inline-flex/.test(narrowStyles)],
   ['mermaid fences emit async hydration placeholders', /data-md-mermaid-source/.test(markdown) && /ensureMermaidRendered/.test(markdown) && /import\(['"]mermaid['"]\)/.test(markdown)],
   ['mermaid graphs are rendered by the Mermaid runtime', /mermaid\.render/.test(markdown) && /md-mermaid__svg/.test(styles)],

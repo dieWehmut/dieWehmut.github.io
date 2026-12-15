@@ -379,6 +379,8 @@
   background: #ff7878;
 }
 
+.md-run-output[data-status="rate_limited"] .md-run-output__status::before,
+.md-run-output[data-status="canceled"] .md-run-output__status::before,
 .md-run-output[data-status="timeout"] .md-run-output__status::before,
 .md-run-output[data-status="unsupported"] .md-run-output__status::before {
   background: #f0b45d;

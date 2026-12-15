@@ -11,6 +11,7 @@
     "assets:push": "node scripts/sync-assets-repo.mjs",
     "assets:sync-doc-image": "node scripts/sync-doc-image.mjs",
     "runner:smoke": "node scripts/smoke-code-runner.mjs",
+    "test:code-runner": "node --test scripts/test-code-runner.mjs",
     "test:markdown-render": "node scripts/test-markdown-render.mjs",
     "test:math-delimiters": "node scripts/test-math-delimiters.mjs",
     "test:math-placeholder": "node scripts/test-math-placeholder.mjs",

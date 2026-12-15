@@ -1,6 +1,6 @@
 import siteConfig from '../data/site/config'
 
-export type RunStatus = 'success' | 'compile_error' | 'runtime_error' | 'timeout' | 'unsupported'
+export type RunStatus = 'success' | 'compile_error' | 'runtime_error' | 'timeout' | 'unsupported' | 'rate_limited' | 'canceled'
 export type RunProgressStatus = 'queued' | 'validating' | 'compiling' | 'running'
 
 export type RunResult = {
@@ -33,7 +33,6 @@ export type RunProgress = {
 const GO_SOURCE_LIMIT_BYTES = 32 * 1024
 const GO_OUTPUT_LIMIT_BYTES = 64 * 1024
 const DEFAULT_TIMEOUT_MS = 180000
-const MIN_BACKEND_TIMEOUT_MS = 180000
 const BACKEND_EXECUTABLE_PATH_PATTERN = /\/(?:var\/lib\/sandkasten\/laeufer|tmp\/sandkasten-laeufer[^/\s"']*)\/[0-9a-fA-F-]{36}\/src\/\.laeufer-bin\/main(?:\.exe)?/g
 const BACKEND_SOURCE_PATH_PATTERN = /\/(?:var\/lib\/sandkasten\/laeufer|tmp\/sandkasten-laeufer[^/\s"']*)\/[0-9a-fA-F-]{36}\/src/g
 const RUNNER_INTERNAL_FILE_PATTERN = /(^|[\s"'`(=:])(?:(?:\.\/|\/workspace\/)?\.laeufer-(?:bin|cache|tmp)\/[^\s"'`<>),]+|\/workspace\/\.laeufer-(?:bin|cache|tmp)\b)(?:\s+\d+(?:\.\d+)?\s*(?:b|kb|kib|mb|mib|gb|gib))?/gi
@@ -83,7 +82,7 @@ const LANGUAGE_ALIASES: Record<string, string> = {
 
 function normalizeLanguage(language: string): string {
   const normalized = language.trim().toLowerCase()
-  return LANGUAGE_ALIASES[normalized] || normalized
+  return Object.hasOwn(LANGUAGE_ALIASES, normalized) ? LANGUAGE_ALIASES[normalized] : normalized
 }
 
 function byteLength(value: string): number {
@@ -234,12 +233,10 @@ type BackendJobResponse = {
   stderr?: string
   compileStdout?: string
   compileStderr?: string
-  durationMs?: number
+  durationMs?: number | string
   errorMessage?: string
-}
-
-type BackendErrorResponse = {
-  error?: string
+  error?: string | { code?: string; message?: string }
+  code?: string
   message?: string
 }
 
@@ -258,62 +255,135 @@ function backendStatusToProgressStatus(status: string | undefined): RunProgressS
   }
 }
 
-function isBackendTerminalStatus(status: string | undefined): boolean {
-  switch (status) {
-    case 'JOB_STATUS_SUCCEEDED':
-    case 'JOB_STATUS_COMPILE_FAILED':
-    case 'JOB_STATUS_RUNTIME_FAILED':
-    case 'JOB_STATUS_TIME_LIMIT_EXCEEDED':
-    case 'JOB_STATUS_MEMORY_LIMIT_EXCEEDED':
-    case 'JOB_STATUS_OUTPUT_LIMIT_EXCEEDED':
-    case 'JOB_STATUS_CANCELED':
-    case 'JOB_STATUS_SYSTEM_ERROR':
-      return true
-    default:
-      return false
-  }
-}
-
-function backendStatusToRunStatus(status: string | undefined): RunStatus {
-  switch (status) {
-    case 'JOB_STATUS_SUCCEEDED':
-      return 'success'
-    case 'JOB_STATUS_COMPILE_FAILED':
-      return 'compile_error'
-    case 'JOB_STATUS_TIME_LIMIT_EXCEEDED':
-      return 'timeout'
-    case 'JOB_STATUS_QUEUED':
-    case 'JOB_STATUS_VALIDATING':
-    case 'JOB_STATUS_RUNNING':
-    case 'JOB_STATUS_COMPILING':
-      return 'timeout'
-    case 'JOB_STATUS_RUNTIME_FAILED':
-    case 'JOB_STATUS_MEMORY_LIMIT_EXCEEDED':
-    case 'JOB_STATUS_OUTPUT_LIMIT_EXCEEDED':
-    case 'JOB_STATUS_CANCELED':
-    case 'JOB_STATUS_SYSTEM_ERROR':
-      return 'runtime_error'
-    default:
-      return 'runtime_error'
-  }
-}
-
 function normalizeBackendApiUrl(value: string): string {
-  return value.replace(/\/+$/, '')
+  try {
+    const url = new URL(value)
+    if (!['http:', 'https:'].includes(url.protocol) || url.username || url.password || url.search || url.hash) return ''
+    return url.href.replace(/\/+$/, '')
+  } catch {
+    return ''
+  }
 }
 
 function sleep(ms: number, signal: AbortSignal): Promise<void> {
   return new Promise((resolve, reject) => {
-    const timeoutId = window.setTimeout(resolve, ms)
-    signal.addEventListener('abort', () => {
-      window.clearTimeout(timeoutId)
-      reject(new DOMException('Aborted', 'AbortError'))
-    }, { once: true })
+    signal.throwIfAborted()
+    const timeoutId = setTimeout(() => {
+      signal.removeEventListener('abort', onAbort)
+      resolve()
+    }, ms)
+    function onAbort() {
+      clearTimeout(timeoutId)
+      reject(signal.reason)
+    }
+    signal.addEventListener('abort', onAbort, { once: true })
   })
 }
 
-async function readBackendBody(response: Response): Promise<BackendJobResponse | BackendErrorResponse | null> {
-  return await response.json().catch(() => null) as BackendJobResponse | BackendErrorResponse | null
+function isUnsupported(body: BackendJobResponse | null): boolean {
+  const error = body?.error
+  const details = [
+    body?.code, body?.message, body?.errorMessage, error,
+    typeof error === 'object' ? error?.code : null,
+    typeof error === 'object' ? error?.message : null,
+  ].filter((field) => typeof field === 'string').join(' ').replace(/[_-]/g, ' ')
+  return /(?:unsupported|unknown|disabled|unavailable) (?:language|runtime)|(?:language|runtime).{0,80}(?:not (?:found|supported|enabled|installed|available|allowed)|unsupported|disabled|unavailable)/i.test(details)
+}
+
+function unsupportedLanguage(language: string, durationMs: number): RunResult {
+  return emptyResult('unsupported', `当前服务暂不支持 ${language}，请换用其他语言或在本地运行。`, durationMs)
+}
+
+// All runnable blocks on a page share a single service. Do not resubmit a job after a 429.
+let retryAt = 0
+
+function retryAfterMs(header: string | null): number {
+  if (header) {
+    if (/^\d+$/.test(header)) return Number(header) * 1000
+    const timestamp = Date.parse(header)
+    if (Number.isFinite(timestamp)) return Math.max(0, timestamp - Date.now())
+  }
+  return 5000
+}
+
+function rateLimited(polling: boolean, durationMs: number): RunResult {
+  const seconds = Math.max(1, Math.ceil((retryAt - Date.now()) / 1000))
+  const reason = polling ? '查询结果过于频繁，任务可能仍在运行。' : '运行请求过于频繁。'
+  return emptyResult('rate_limited', `${reason}请在 ${seconds} 秒后重试。`, durationMs)
+}
+
+function httpError(
+  response: Response,
+  body: BackendJobResponse | null,
+  language: string,
+  polling: boolean,
+  durationMs: number,
+): RunResult {
+  if (response.status === 429) {
+    retryAt = Math.max(retryAt, Date.now() + retryAfterMs(response.headers.get('Retry-After')))
+    return rateLimited(polling, durationMs)
+  }
+  if (polling && (response.status === 404 || response.status === 410)) {
+    return emptyResult('runtime_error', '找不到任务或结果已过期，请重新运行。', durationMs)
+  }
+  if (response.status === 408 || response.status === 504) {
+    return emptyResult('timeout', '运行服务响应超时，请稍后重试。', durationMs)
+  }
+  if (response.status === 413) {
+    return emptyResult('unsupported', '源码或附属文件过大，请精简后重试。', durationMs)
+  }
+  if (isUnsupported(body) || (!polling && [404, 501].includes(response.status))) {
+    return unsupportedLanguage(language, durationMs)
+  }
+  if (response.status === 400 || response.status === 422) {
+    return emptyResult('runtime_error', '运行请求无效，请检查源码、输入及附属文件。', durationMs)
+  }
+  return emptyResult('runtime_error', `暂时无法访问运行服务（HTTP ${response.status}），请稍后重试。`, durationMs)
+}
+
+function finishJob(job: BackendJobResponse, language: string, elapsedMs: number): RunResult {
+  const duration = Number(job.durationMs)
+  const durationMs = Number.isFinite(duration) && duration >= 0 ? duration : elapsedMs
+  let status: RunStatus = 'runtime_error'
+  let message = ''
+  switch (job.status) {
+    case 'JOB_STATUS_SUCCEEDED':
+      status = 'success'
+      break
+    case 'JOB_STATUS_COMPILE_FAILED':
+      status = 'compile_error'
+      message = '编译失败，请检查代码。'
+      break
+    case 'JOB_STATUS_RUNTIME_FAILED':
+      message = '程序执行失败，请检查代码和输入。'
+      break
+    case 'JOB_STATUS_TIME_LIMIT_EXCEEDED':
+      status = 'timeout'
+      message = '程序超过运行时间限制。'
+      break
+    case 'JOB_STATUS_MEMORY_LIMIT_EXCEEDED':
+      message = '程序超过内存限制。'
+      break
+    case 'JOB_STATUS_OUTPUT_LIMIT_EXCEEDED':
+      message = '程序超过输出限制，请减少输出。'
+      break
+    case 'JOB_STATUS_CANCELED':
+      return emptyResult('canceled', '任务已取消，可重新运行。', durationMs)
+    case 'JOB_STATUS_SYSTEM_ERROR':
+      if (isUnsupported(job)) return unsupportedLanguage(language, durationMs)
+      return emptyResult('runtime_error', '运行服务暂时不可用，请稍后重试。', durationMs)
+    default:
+      return emptyResult('runtime_error', '运行服务返回了无效的任务状态。', elapsedMs)
+  }
+  const stderr = [status === 'compile_error' && job.compileStdout, job.compileStderr, job.stderr]
+    .filter((text) => typeof text === 'string' && text).join('\n')
+  return normalizeRunResult({
+    status,
+    stdout: typeof job.stdout === 'string' ? job.stdout : '',
+    stderr,
+    durationMs,
+    message,
+  }, elapsedMs)
 }
 
 async function runInBackend(
@@ -324,113 +394,61 @@ async function runInBackend(
   files: RunCodeFile[] = [],
   onProgress?: (progress: RunProgress) => void
 ): Promise<RunResult> {
-  const apiUrl = normalizeBackendApiUrl(siteConfig.codeRunner.backendApiUrl || '')
-  if (!apiUrl) {
-    return emptyResult('unsupported', '未配置 Sandkasten API 地址。')
-  }
+  const apiUrl = normalizeBackendApiUrl(siteConfig.codeRunner.backendApiUrl)
+  if (!apiUrl) return emptyResult('unsupported', '运行服务地址未配置或格式不正确。')
+  if (Date.now() < retryAt) return rateLimited(false, 0)
 
-  const backendTimeoutMs = Math.max(timeoutMs, MIN_BACKEND_TIMEOUT_MS)
   const controller = new AbortController()
   const startedAt = performance.now()
-  const timeoutId = window.setTimeout(() => controller.abort(), backendTimeoutMs + 5000)
+  const elapsed = () => Math.round(performance.now() - startedAt)
+  const timeoutId = setTimeout(() => controller.abort(), timeoutMs)
+  const request: RequestInit = {
+    credentials: 'omit',
+    referrerPolicy: 'no-referrer',
+    redirect: 'error',
+    cache: 'no-store',
+    signal: controller.signal,
+  }
 
   try {
-    const headers: Record<string, string> = {
-      'content-type': 'application/json;charset=UTF-8',
-    }
-    const submitResponse = await fetch(`${apiUrl}/v1/${encodeURIComponent(language)}/run`, {
+    let response = await fetch(`${apiUrl}/v1/${encodeURIComponent(language)}/run`, {
+      ...request,
       method: 'POST',
-      credentials: 'omit',
-      headers,
-      body: JSON.stringify({
-        source,
-        stdin,
-        ...(files.length ? { files } : {}),
-        wait: false,
-      }),
-      signal: controller.signal,
+      headers: { 'content-type': 'application/json' },
+      body: JSON.stringify({ source, stdin, ...(files.length ? { files } : {}), wait: false }),
     })
-    const body = await readBackendBody(submitResponse)
-    const durationMs = Math.round(performance.now() - startedAt)
 
-    if (!submitResponse.ok) {
-      const message = body && 'message' in body && body.message
-        ? body.message
-        : `后端 API 返回 ${submitResponse.status}。`
-      return emptyResult(submitResponse.status === 408 ? 'timeout' : 'runtime_error', message, durationMs)
-    }
-
-    let job = body as BackendJobResponse | null
-    if (!job?.jobId && !isBackendTerminalStatus(job?.status)) {
-      return emptyResult('runtime_error', '后端 API 没有返回有效任务。', durationMs)
-    }
-
-    const emitProgress = (nextJob: BackendJobResponse | null) => {
-      const progressStatus = backendStatusToProgressStatus(nextJob?.status)
-      if (!progressStatus) return
-      onProgress?.({
-        status: progressStatus,
-        jobId: nextJob?.jobId,
-        elapsedMs: Math.round(performance.now() - startedAt),
-      })
-    }
-
-    emitProgress(job)
-
-    let pollDelayMs = 80
-    while (job?.jobId && !isBackendTerminalStatus(job.status)) {
-      const elapsedMs = performance.now() - startedAt
-      if (elapsedMs >= backendTimeoutMs) {
-        return emptyResult('timeout', '后端任务仍在运行，请稍后重试。', Math.round(elapsedMs))
+    let jobId = ''
+    let pollDelayMs = 500
+    while (true) {
+      const job: BackendJobResponse | null = await response.json().catch(() => null)
+      controller.signal.throwIfAborted()
+      if (!response.ok) return httpError(response, job, language, Boolean(jobId), elapsed())
+      if (!job || (jobId && job.jobId != null && job.jobId !== jobId)) {
+        return emptyResult('runtime_error', '运行服务返回的任务无效或不匹配。', elapsed())
       }
 
-      await sleep(Math.min(pollDelayMs, Math.max(0, backendTimeoutMs - elapsedMs)), controller.signal)
-      const pollResponse = await fetch(`${apiUrl}/v1/jobs/${encodeURIComponent(job.jobId)}`, {
-        credentials: 'omit',
-        signal: controller.signal,
-      })
-      const pollBody = await readBackendBody(pollResponse)
-      if (!pollResponse.ok) {
-        const message = pollBody && 'message' in pollBody && pollBody.message
-          ? pollBody.message
-          : `后端 API 返回 ${pollResponse.status}。`
-        return emptyResult('runtime_error', message, Math.round(performance.now() - startedAt))
+      const status = backendStatusToProgressStatus(job.status)
+      if (!status) return finishJob(job, language, elapsed())
+      if (!jobId) {
+        if (typeof job.jobId !== 'string' || !job.jobId.trim() || /^\.\.?$/.test(job.jobId)) {
+          return emptyResult('runtime_error', '运行服务未返回有效的任务编号。', elapsed())
+        }
+        jobId = job.jobId
       }
-      job = pollBody as BackendJobResponse | null
-      emitProgress(job)
-      const nextElapsedMs = performance.now() - startedAt
-      pollDelayMs = nextElapsedMs > 5000 ? 300 : nextElapsedMs > 1200 ? 160 : 80
+      onProgress?.({ status, jobId, elapsedMs: elapsed() })
+      await sleep(pollDelayMs, controller.signal)
+      if (Date.now() < retryAt) return rateLimited(true, elapsed())
+      response = await fetch(`${apiUrl}/v1/jobs/${encodeURIComponent(jobId)}`, request)
+      pollDelayMs = Math.min(pollDelayMs * 2, 2000)
     }
-
-    if (!job) {
-      return emptyResult('runtime_error', '后端 API 没有返回有效任务。', durationMs)
+  } catch {
+    if (controller.signal.aborted) {
+      return emptyResult('timeout', '等待结果超时，任务可能仍在运行。', elapsed())
     }
-
-    if (!isBackendTerminalStatus(job.status)) {
-      return emptyResult('timeout', '后端任务仍在运行，请稍后重试。', durationMs)
-    }
-
-    const jobDurationMs = Math.round(performance.now() - startedAt)
-    const status = backendStatusToRunStatus(job?.status)
-    const stderr = [job?.compileStderr || '', job?.stderr || ''].filter(Boolean).join('\n')
-    const message = status === 'timeout' && job?.status !== 'JOB_STATUS_TIME_LIMIT_EXCEEDED'
-      ? '后端任务仍在运行，请稍后重试。'
-      : job?.errorMessage || ''
-    return normalizeRunResult({
-      status,
-      stdout: job?.stdout || '',
-      stderr,
-      durationMs: job?.durationMs || jobDurationMs,
-      message,
-    }, jobDurationMs)
-  } catch (error) {
-    const durationMs = Math.round(performance.now() - startedAt)
-    if (error instanceof DOMException && error.name === 'AbortError') {
-      return emptyResult('timeout', '后端运行超过时间限制，已终止等待。', durationMs)
-    }
-    return emptyResult('runtime_error', error instanceof Error ? error.message : String(error), durationMs)
+    return emptyResult('runtime_error', '无法连接运行服务，请检查网络或稍后重试。', elapsed())
   } finally {
-    window.clearTimeout(timeoutId)
+    clearTimeout(timeoutId)
   }
 }
 

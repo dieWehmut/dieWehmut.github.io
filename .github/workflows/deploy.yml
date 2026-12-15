@@ -74,6 +74,9 @@ jobs:
       - name: Verify Infra status probing
         run: pnpm test:infra-status
 
+      - name: Verify code runner with local fixtures
+        run: pnpm test:code-runner
+
       - name: Verify Pages deployment handoff
         run: pnpm test:pages-deploy
 
