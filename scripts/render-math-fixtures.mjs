@@ -1,6 +1,7 @@
 import fs from 'node:fs'
 import path from 'node:path'
 import { pathToFileURL } from 'node:url'
+import { findEsbuild } from './markdown-test-bundle.mjs'
 
 /**
  * Renders a fixed set of math fixtures with the project's real renderer and
@@ -15,7 +16,6 @@ import { pathToFileURL } from 'node:url'
  */
 
 const root = path.resolve(import.meta.dirname, '..')
-const pnpmDir = path.join(root, 'node_modules', '.pnpm')
 
 const FIXTURES = {
   'display then inline': '- 数列极限：\n  $$\n  a=b\n  $$\n  记作 $x=y$。\n- 下一条\n',
@@ -24,17 +24,7 @@ const FIXTURES = {
   'plain tight list': '- 第一条\n- 第二条\n',
 }
 
-function findEsbuild() {
-  const entry = fs.readdirSync(pnpmDir)
-    .filter((name) => /^esbuild@/.test(name))
-    .sort()
-    .pop()
-  if (!entry) return null
-  const candidate = path.join(pnpmDir, entry, 'node_modules', 'esbuild', 'lib', 'main.js')
-  return fs.existsSync(candidate) ? candidate : null
-}
-
-const esbuildPath = findEsbuild()
+const esbuildPath = findEsbuild(root)
 if (!esbuildPath) {
   console.error('esbuild is not installed; run pnpm install first')
   process.exit(2)

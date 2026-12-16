@@ -56,7 +56,13 @@ import {
   isDisplayMathOpeningBoundary,
 } from './mathDelimiters.mjs'
 import { getPublicAssetUrlCandidates, resolvePublicAssetUrl, retryPublicAssetImage } from './publicAssets'
-import { parseCodeFenceInfo, runnerForFence } from './codeFence.mjs'
+import {
+  isCodeFenceClose,
+  matchCodeFenceOpen,
+  parseCodeFenceInfo,
+  runnerForFence,
+  splitCodeFenceSegments,
+} from './codeFence.mjs'
 import siteConfig from '../data/site/config'
 import { runCode, type RunProgressStatus, type RunResult, type RunStatus } from './codeRunner'
 import { ensureGiscusLogin, getGiscusAuthState } from './giscusAuth'
@@ -241,11 +247,33 @@ function isAllowedAttribute(lowerName: string, allowedAttrs: Set<string>): boole
   return allowedAttrs.has(lowerName)
 }
 
-function isSafeUrl(url: string): boolean {
-  const normalized = url.trim().toLowerCase()
-  if (!normalized) return false
-  if (normalized.startsWith('javascript:')) return false
-  if (normalized.startsWith('data:text/html')) return false
+// Browsers strip ASCII whitespace and control characters while parsing URLs,
+// so `java\tscript:`, `\0javascript:` or `java\nscript:` still resolve to the
+// script scheme. Reject control characters outright and read the scheme from a
+// whitespace-free copy so obfuscation cannot slip past the allowlist.
+const URL_CONTROL_CHARACTER = /[\u0000-\u001f\u007f-\u009f]/
+const URL_WHITESPACE = /[\s\u0000-\u001f\u007f-\u009f]+/g
+const URL_PERCENT_ESCAPE = /%([0-9a-f]{2})/gi
+const URL_SCHEME = /^([a-z][a-z0-9+.-]*):/i
+const SAFE_URL_SCHEMES = new Set(['http', 'https', 'mailto'])
+
+export function isSafeUrl(url: string): boolean {
+  if (!url || URL_CONTROL_CHARACTER.test(url)) return false
+  const trimmed = url.trim()
+  if (!trimmed) return false
+  const compact = trimmed.replace(URL_WHITESPACE, '').toLowerCase()
+  if (!compact) return false
+  // Marked percent-encodes spaces in `<...>` link destinations and HTML often
+  // carries numeric entities, so also inspect a once-decoded copy.
+  const decoded = compact
+    .replace(URL_PERCENT_ESCAPE, (_, hex: string) => String.fromCharCode(Number.parseInt(hex, 16)))
+    .replace(URL_WHITESPACE, '')
+    .toLowerCase()
+  for (const candidate of [compact, decoded]) {
+    if (/^(?:javascript|vbscript|data):/.test(candidate)) return false
+    const scheme = candidate.match(URL_SCHEME)
+    if (scheme && !SAFE_URL_SCHEMES.has(scheme[1])) return false
+  }
   return true
 }
 
@@ -343,10 +371,6 @@ function deferClosedSourcePageImages(html: string): string {
   })
 }
 
-function isCodeFenceLine(line: string): boolean {
-  return /^(```|~~~)/.test(line.trim())
-}
-
 function countMatches(value: string, pattern: RegExp): number {
   return value.match(pattern)?.length || 0
 }
@@ -383,16 +407,32 @@ type MarkdownSplitState = {
   detailsDepth: number
   inBracketMath: boolean
   inCodeFence: boolean
+  codeFenceChar: string
+  codeFenceLength: number
   inDollarMath: boolean
 }
 
 function updateMarkdownSplitState(line: string, state: MarkdownSplitState) {
-  if (isCodeFenceLine(line)) {
-    state.inCodeFence = !state.inCodeFence
+  if (state.inCodeFence) {
+    // Only a fence that matches the opener (same character, at least as long)
+    // may end the block. Treating every ``` / ~~~ line as a toggle let an inner
+    // fence inside a longer fence end the block early, so chunk boundaries cut
+    // straight through the code and both halves rendered as broken markup.
+    if (isCodeFenceClose(line, { char: state.codeFenceChar, length: state.codeFenceLength })) {
+      state.inCodeFence = false
+      state.codeFenceChar = ''
+      state.codeFenceLength = 0
+    }
     return
   }
 
-  if (state.inCodeFence) return
+  const openingFence = matchCodeFenceOpen(line)
+  if (openingFence) {
+    state.inCodeFence = true
+    state.codeFenceChar = openingFence.char
+    state.codeFenceLength = openingFence.length
+    return
+  }
 
   const lowerLine = line.toLowerCase()
   state.detailsDepth += countMatches(lowerLine, /<details\b/g)
@@ -418,12 +458,17 @@ function splitMarkdownIntoChunks(source: string): string[] {
     detailsDepth: 0,
     inBracketMath: false,
     inCodeFence: false,
+    codeFenceChar: '',
+    codeFenceLength: 0,
     inDollarMath: false,
   }
   let currentLength = 0
 
   const flush = () => {
-    const chunk = current.join('\n').trim()
+    // Drop blank separator lines but keep the first content line's indentation:
+    // trimming it away would turn an indented fence or code block into a
+    // different construct when the chunk renders on its own.
+    const chunk = current.join('\n').replace(/^(?:[ \t]*\n)+/, '').trimEnd()
     if (chunk) chunks.push(chunk)
     current.length = 0
     currentLength = 0
@@ -937,13 +982,13 @@ function renderDisplayLatexBlock(text: string): string {
 function normalizeMarkdownMetadataBreaks(source: string): string {
   // Metadata is commonly authored as three consecutive bold lines. Markdown's
   // default line-break rules keep those lines in one paragraph unless the
-  // author adds trailing spaces, so make the intended breaks explicit.
-  const codeFencePattern = /(```[\s\S]*?```|~~~[\s\S]*?~~~)/g
+  // author adds trailing spaces, so make the intended breaks explicit. Only
+  // prose is rewritten: the shared fence scanner knows about tildes, longer
+  // fences, indentation and unclosed blocks, so code samples stay untouched.
   const metadataLinePattern = /(^\*\*(?:\u539f\u6587\u6807\u9898|\u4f5c\u8005)\*\*[^\r\n]*?)(?:<br>)?[ \t]*\r?\n(?=\*\*(?:\u4f5c\u8005|\u53d1\u5e03\u65e5\u671f)\*\*)/gmu
 
-  return source
-    .split(codeFencePattern)
-    .map((part, index) => index % 2 === 1 ? part : part.replace(metadataLinePattern, '$1<br>\n'))
+  return splitMarkdownCodeFences(source)
+    .map((segment) => segment.fenced ? segment.value : segment.value.replace(metadataLinePattern, '$1<br>\n'))
     .join('')
 }
 
@@ -967,52 +1012,7 @@ type MarkdownSegment = {
 }
 
 function splitMarkdownCodeFences(source: string): MarkdownSegment[] {
-  const lines = source.match(/[^\n]*(?:\n|$)/g)?.filter(Boolean) || []
-  const segments: MarkdownSegment[] = []
-  let buffer = ''
-  let fenced = false
-  let fenceCharacter = ''
-  let fenceLength = 0
-
-  const flush = () => {
-    if (!buffer) return
-    segments.push({ fenced, value: buffer })
-    buffer = ''
-  }
-
-  for (const line of lines) {
-    const lineWithoutBreak = line.replace(/\n$/, '').replace(/\r$/, '')
-    const trimmedStart = lineWithoutBreak.replace(/^ {0,3}/, '')
-    const marker = trimmedStart.match(/^(`+|~+)/)?.[0] || ''
-
-    if (!fenced && marker.length >= 3) {
-      flush()
-      fenced = true
-      fenceCharacter = marker[0]
-      fenceLength = marker.length
-      buffer = line
-      continue
-    }
-
-    if (fenced) {
-      buffer += line
-      const isClosingFence = marker[0] === fenceCharacter &&
-        marker.length >= fenceLength &&
-        trimmedStart.slice(marker.length).trim() === ''
-      if (isClosingFence) {
-        flush()
-        fenced = false
-        fenceCharacter = ''
-        fenceLength = 0
-      }
-      continue
-    }
-
-    buffer += line
-  }
-
-  flush()
-  return segments
+  return splitCodeFenceSegments(source)
 }
 
 function isEscapedAt(source: string, index: number): boolean {
@@ -1398,9 +1398,9 @@ function rememberCached(cache: Map<string, string>, key: string, value: string, 
 }
 
 function normalizeMarkdownPreviewSource(source: string): string {
-  return source
-    .replace(/```[\s\S]*?```/g, ' ')
-    .replace(/~~~[\s\S]*?~~~/g, ' ')
+  return splitMarkdownCodeFences(source)
+    .map((segment) => segment.fenced ? ' ' : segment.value)
+    .join('')
     .replace(/<!--[\s\S]*?-->/g, ' ')
     .replace(/<summary[^>]*>[\s\S]*?<\/summary>/gi, ' ')
     .replace(/!\[([^\]]*)\]\([^)]*\)/g, '$1')

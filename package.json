@@ -13,6 +13,8 @@
     "runner:smoke": "node scripts/smoke-code-runner.mjs",
     "test:code-runner": "node --test scripts/test-code-runner.mjs",
     "test:markdown-render": "node scripts/test-markdown-render.mjs",
+    "test:markdown-url": "node --test scripts/test-markdown-url.mjs",
+    "test:code-fence": "node --test scripts/test-code-fence.mjs",
     "test:math-delimiters": "node scripts/test-math-delimiters.mjs",
     "test:math-placeholder": "node scripts/test-math-placeholder.mjs",
     "test:doc-dates": "node scripts/test-doc-dates.mjs",

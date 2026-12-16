@@ -99,7 +99,7 @@ const checks = [
   [`levels 4-6 render above the prose in every markdown surface${
     headingLadderFailures.length ? `\n       ${headingLadderFailures.join('\n       ')}` : ''
   }`, headingLadderFailures.length === 0],
-  ['metadata breaks are normalized', /function normalizeMarkdownMetadataBreaks\([\s\S]*?metadataLinePattern/.test(markdown) && /split\(codeFencePattern\)/.test(markdown) && /normalizeMarkdownMetadataBreaks\(source\)/.test(markdown)],
+  ['metadata breaks are normalized', /function normalizeMarkdownMetadataBreaks\([\s\S]*?metadataLinePattern/.test(markdown) && /splitMarkdownCodeFences\(source\)/.test(markdown) && /normalizeMarkdownMetadataBreaks\(source\)/.test(markdown)],
   ['whale metadata remains structured', /原文标题[^\r\n]*\r?\n\*\*作者[^\r\n]*\r?\n\*\*发布日期/.test(whaleMeta)],
   ['all vocabulary lines are recognized', vocabularyLines.length === 164],
   ['vocabulary renderer keeps nested definitions', /md-vocabulary-entry/.test(markdown) && /tokens\.slice\(1\)/.test(markdown)],

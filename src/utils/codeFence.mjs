@@ -137,39 +137,156 @@ function parseFenceRunnable(tokens) {
   return null
 }
 
+function tokenizeFenceInfo(info) {
+  const source = info || ''
+  const tokens = []
+  let current = ''
+  let quote = ''
+
+  for (const character of source) {
+    if (quote) {
+      current += character
+      if (character === quote) quote = ''
+      continue
+    }
+    if (character === '"' || character === "'") {
+      quote = character
+      current += character
+      continue
+    }
+    if (/\s/.test(character)) {
+      if (current) {
+        tokens.push(current)
+        current = ''
+      }
+      continue
+    }
+    current += character
+  }
+
+  if (current) tokens.push(current)
+  return tokens
+}
+
 export function parseCodeFenceInfo(info) {
-  const tokens = (info || '').trim().split(/\s+/).filter(Boolean)
+  const tokens = tokenizeFenceInfo(info)
   if (!tokens.length) return { lang: '', fileName: '', runnable: null }
   const runnable = parseFenceRunnable(tokens)
 
-  const firstToken = tokens[0]
-  const firstLower = firstToken.toLowerCase()
-  if (firstLower === 'file') {
-    const fileName = stripFenceMetaQuotes(tokens[1] || '')
-    const explicitLang = tokens
-      .slice(2)
-      .map((token) => token.match(/^(?:lang|language)=(.+)$/i)?.[1] || '')
-      .find(Boolean)
-    return {
-      lang: explicitLang ? stripFenceMetaQuotes(explicitLang) : languageFromFileName(fileName),
-      fileName,
-      runnable,
+  let fileName = ''
+  let explicitLang = ''
+  let firstToken = ''
+  let firstTokenIsLang = false
+
+  for (let index = 0; index < tokens.length; index += 1) {
+    const token = tokens[index]
+    if (index === 0) firstToken = token
+
+    const fileMatch = token.match(/^(?:file|filename|path)=(.+)$/i)
+    if (fileMatch) {
+      if (!fileName) fileName = stripFenceMetaQuotes(fileMatch[1])
+      continue
     }
+
+    const langMatch = token.match(/^(?:lang|language)=(.+)$/i)
+    if (langMatch) {
+      if (!explicitLang) explicitLang = stripFenceMetaQuotes(langMatch[1])
+      continue
+    }
+
+    const lower = token.toLowerCase()
+    if (lower === 'file') {
+      if (!fileName && tokens[index + 1]) fileName = stripFenceMetaQuotes(tokens[index + 1])
+      index += 1
+      continue
+    }
+
+    if (index === 0 && !/^[\w-]+=/.test(token)) firstTokenIsLang = true
   }
 
-  const fileToken = tokens
-    .slice(1)
-    .map((token) => token.match(/^(?:file|filename|path)=(.+)$/i)?.[1] || '')
-    .find(Boolean)
+  let lang = explicitLang
+  if (!lang && firstTokenIsLang) lang = stripFenceMetaQuotes(firstToken)
+  if (!lang && fileName) lang = languageFromFileName(fileName)
 
-  return {
-    lang: firstToken,
-    fileName: fileToken ? stripFenceMetaQuotes(fileToken) : '',
-    runnable,
-  }
+  return { lang, fileName, runnable }
 }
 
 export function runnerForFence(fence, enabled = false) {
   if (fence.fileName || !(fence.runnable ?? enabled)) return ''
   return resolveCodeRunner(fence.lang)
+}
+
+const FENCE_OPEN = /^( {0,3})(`{3,}|~{3,})(.*)$/
+const FENCE_CLOSE = /^ {0,3}(`{3,}|~{3,})[ \t]*\r?$/
+
+/**
+ * Match a CommonMark opening code fence: up to three spaces of indentation,
+ * then at least three backticks or tildes. A backtick fence may not carry a
+ * backtick in its info string, while tilde fences accept any info string.
+ */
+export function matchCodeFenceOpen(line) {
+  const match = FENCE_OPEN.exec(line || '')
+  if (!match) return null
+  const marker = match[2]
+  const info = match[3]
+  if (marker[0] === '`' && info.includes('`')) return null
+  return { char: marker[0], length: marker.length, info: info.trim() }
+}
+
+/**
+ * A closing fence uses the same character as the opening fence, is at least as
+ * long, may be indented up to three spaces and carries no info string.
+ */
+export function isCodeFenceClose(line, fence) {
+  if (!fence) return false
+  const match = FENCE_CLOSE.exec(line || '')
+  if (!match) return false
+  const marker = match[1]
+  return marker[0] === fence.char && marker.length >= fence.length
+}
+
+/**
+ * Split Markdown into alternating prose and fenced code segments. Joining the
+ * segment values reproduces the input exactly so callers can rewrite prose
+ * without touching code. Unclosed fences extend to the end of the document.
+ */
+export function splitCodeFenceSegments(source) {
+  const text = source || ''
+  const lines = text.match(/[^\n]*\n|[^\n]+$/g) || []
+  const segments = []
+  let fence = null
+  let buffer = ''
+  let fenced = false
+
+  const flush = () => {
+    if (!buffer) return
+    segments.push({ fenced, value: buffer })
+    buffer = ''
+  }
+
+  for (const line of lines) {
+    const content = line.replace(/\n$/, '').replace(/\r$/, '')
+    if (!fence) {
+      const opening = matchCodeFenceOpen(content)
+      if (opening) {
+        flush()
+        fence = opening
+        fenced = true
+        buffer = line
+      } else {
+        buffer += line
+      }
+      continue
+    }
+
+    buffer += line
+    if (isCodeFenceClose(content, fence)) {
+      flush()
+      fence = null
+      fenced = false
+    }
+  }
+
+  flush()
+  return segments
 }
