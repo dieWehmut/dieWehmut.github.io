@@ -9,7 +9,7 @@ const fallback = read('src/utils/pdfMainFallback.ts')
 const worker = read('src/workers/articlePdf.worker.ts')
 const markdown = read('src/utils/markdown.ts')
 const packageJson = JSON.parse(read('package.json'))
-const cognitiveScience = read('src/data/docs/notes/CognitiveScience.md')
+const cognitiveScience = read('src/data/docs/notes/cognitiveScience.md')
 
 const checks = [
   [

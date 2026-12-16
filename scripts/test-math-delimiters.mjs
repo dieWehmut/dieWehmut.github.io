@@ -67,7 +67,7 @@ function scanDisplayMath(source) {
   return blocks
 }
 
-const computingMethod = read('src/data/docs/notes/ComputingMethod.md')
+const computingMethod = read('src/data/docs/notes/computingMethod.md')
 const blocks = scanDisplayMath(computingMethod)
 // Display math legitimately includes prose-derived text (e.g. `\\text{其中}`)
 // and CJK glyphs, so contamination is detected by block size instead: prose
