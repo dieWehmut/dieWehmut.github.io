@@ -12,11 +12,23 @@
       />
     </Transition>
 
-    <aside class="mobile-layout__drawer" :class="{ 'is-open': drawerOpen }" aria-label="Mobile navigation">
+    <aside
+      class="mobile-layout__drawer"
+      :class="{ 'is-open': drawerOpen }"
+      :inert="!drawerOpen"
+      :aria-hidden="!drawerOpen"
+      aria-label="Mobile navigation"
+    >
       <SiteSidebar @navigate="closeDrawer" />
     </aside>
 
-    <aside class="mobile-layout__toc-drawer" :class="{ 'is-open': tocDrawerOpen }" aria-label="Page timeline">
+    <aside
+      class="mobile-layout__toc-drawer"
+      :class="{ 'is-open': tocDrawerOpen }"
+      :inert="!tocDrawerOpen"
+      :aria-hidden="!tocDrawerOpen"
+      aria-label="Page timeline"
+    >
       <ScrollSpySidebar
         :key="`${routeViewKey(route)}:${tocKey}`"
         class="mobile-layout__toc"

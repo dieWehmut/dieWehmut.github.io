@@ -48,7 +48,7 @@ const showConfigHint = import.meta.env.DEV
 
 let mediaQuery = null
 let themeObserver = null
-let renderedRoute = ''
+let renderedIdentity = ''
 let unwatchGiscusAuth = null
 
 const siteConfig = {
@@ -101,6 +101,31 @@ const routeTerm = computed(() => {
   const name = route.name === 'root' ? 'home' : String(route.name || 'route')
   const path = route.path === '/' ? 'home' : route.path.replace(/^\/+/, '').replace(/\/+$/g, '')
   return `route:${name}:${path || 'home'}`
+})
+
+// Giscus uses the parent page to resolve pathname mappings, so an in-page
+// heading hash must not change the thread identity and reload the iframe.
+const routeLocation = computed(() => String(route.fullPath || '').split('#')[0])
+
+const renderIdentity = computed(() => {
+  const config = activeConfig.value
+  return JSON.stringify({
+    source: props.source,
+    location: routeLocation.value,
+    term: routeTerm.value,
+    config: [
+      config.repo,
+      config.repoId,
+      config.category,
+      config.categoryId,
+      config.mapping,
+      config.strict,
+      config.reactionsEnabled,
+      config.inputPosition,
+      config.theme,
+      config.lang,
+    ],
+  })
 })
 
 function updateActiveLayout() {
@@ -162,18 +187,18 @@ function syncGiscusTheme() {
 async function renderGiscus() {
   if (!shouldRender.value || !hasConfig.value) {
     clearContainer()
-    renderedRoute = ''
+    renderedIdentity = ''
     return
   }
 
   await nextTick()
 
   const container = containerRef.value
-  const renderId = `${props.source}:${route.fullPath}:${routeTerm.value}`
-  if (!container || renderedRoute === renderId) return
+  const renderId = renderIdentity.value
+  if (!container || renderedIdentity === renderId) return
 
   container.innerHTML = ''
-  renderedRoute = renderId
+  renderedIdentity = renderId
   const config = activeConfig.value
 
   const script = document.createElement('script')
@@ -202,7 +227,7 @@ async function renderGiscus() {
 
 function resetAndRender() {
   renderKey.value += 1
-  renderedRoute = ''
+  renderedIdentity = ''
   scheduleRender()
 }
 
@@ -276,9 +301,7 @@ onBeforeUnmount(() => {
   }
 })
 
-watch(() => route.fullPath, resetAndRender)
-watch(() => props.term, resetAndRender)
-watch(() => props.source, resetAndRender)
+watch(renderIdentity, resetAndRender)
 watch(shouldRender, resetAndRender)
 watch([currentTheme, currentColorScheme], () => {
   if (activeConfig.value.theme === 'nexus') syncGiscusTheme()

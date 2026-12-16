@@ -7,6 +7,7 @@ const router = read('src/router.ts')
 const sidebar = read('src/components/system/ScrollSpySidebar.vue')
 const desktop = read('src/layouts/DesktopSidebarLayout.vue')
 const mobile = read('src/layouts/MobileDrawerLayout.vue')
+const giscus = read('src/components/system/GiscusComments.vue')
 
 const checks = [
   ['router delegates hash scrolling', /if\s*\(to\.hash\)\s*return false/.test(router) && !/el:\s*to\.hash/.test(router)],
@@ -33,6 +34,34 @@ const checks = [
   ['content mutations keep one waiter per hash', /pendingRequestHash\s*===\s*hash/.test(sidebar)],
   ['desktop view key ignores hash', /routeViewKey/.test(desktop) && !/:key="route\.fullPath"/.test(desktop)],
   ['mobile view and toc keys ignore hash', /routeViewKey/.test(mobile) && !/:key="route\.fullPath"/.test(mobile)],
+  [
+    'closed mobile drawers are inert and hidden from assistive tech',
+    /<aside\s+class="mobile-layout__drawer"[\s\S]*?:inert="!drawerOpen"[\s\S]*?:aria-hidden="!drawerOpen"/.test(mobile)
+      && /<aside\s+class="mobile-layout__toc-drawer"[\s\S]*?:inert="!tocDrawerOpen"[\s\S]*?:aria-hidden="!tocDrawerOpen"/.test(mobile),
+  ],
+  [
+    'mobile drawer open state still drives the slide transition',
+    /\.mobile-layout__drawer\s*\{[^}]*transition:\s*transform/.test(mobile)
+      && /\.mobile-layout__toc-drawer\s*\{[^}]*transition:\s*transform/.test(mobile)
+      && /\.mobile-layout__drawer\.is-open\s*\{[^}]*transform:\s*translateX\(0\)/.test(mobile)
+      && /\.mobile-layout__toc-drawer\.is-open\s*\{[^}]*transform:\s*translateX\(0\)/.test(mobile),
+  ],
+  [
+    'Giscus thread identity ignores hash-only route changes',
+    /const routeLocation = computed\(\(\) => String\(route\.fullPath \|\| ''\)\.split\('#'\)\[0\]\)/.test(giscus)
+      && !/watch\(\s*\(\)\s*=>\s*route\.fullPath/.test(giscus)
+      && /watch\(renderIdentity, resetAndRender\)/.test(giscus)
+      && /watch\(shouldRender, resetAndRender\)/.test(giscus)
+      && /renderedIdentity === renderId/.test(giscus),
+  ],
+  [
+    'Giscus identity covers source, location, term, theme and language',
+    /const renderIdentity = computed\([\s\S]*?props\.source[\s\S]*?routeLocation\.value[\s\S]*?routeTerm\.value[\s\S]*?config\.theme[\s\S]*?config\.lang/.test(giscus),
+  ],
+  [
+    'Giscus still loads on mount',
+    /scheduleRender\(\)/.test(giscus.match(/onMounted\([\s\S]*?\n\}\)/)?.[0] || ''),
+  ],
   ['desktop and mobile offsets remain distinct', /default:\s*120/.test(sidebar) && /:offset="72"/.test(mobile)],
   // The rail is the article's table of contents, and the body renders the whole
   // ladder. Measured on /post/yjango: 5 h2 + 14 h3 + 23 h4 + 3 h5 = 45 headings
