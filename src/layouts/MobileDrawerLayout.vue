@@ -77,20 +77,24 @@ const tocHeadingSelector = computed(() => {
   return 'h1, h2, h3, h4, h5, h6'
 })
 let previousBodyOverflow = ''
+let bodyLocked = false
 
 function routeViewKey(routeValue) {
   return String(routeValue.fullPath || '').split('#')[0]
 }
 
 function lockBody() {
-  if (typeof document === 'undefined') return
+  if (typeof document === 'undefined' || bodyLocked) return
   previousBodyOverflow = document.body.style.overflow
   document.body.style.overflow = 'hidden'
+  bodyLocked = true
 }
 
 function unlockBody() {
-  if (typeof document === 'undefined') return
+  if (typeof document === 'undefined' || !bodyLocked) return
   document.body.style.overflow = previousBodyOverflow
+  previousBodyOverflow = ''
+  bodyLocked = false
 }
 
 function openDrawer() {
@@ -121,8 +125,10 @@ function onKeydown(event) {
   if (event.key === 'Escape') closeDrawers()
 }
 
-watch([drawerOpen, tocDrawerOpen], ([navOpen, tocOpen]) => {
+watch([drawerOpen, tocDrawerOpen], ([navOpen, tocOpen], [previousNavOpen, previousTocOpen]) => {
   const open = navOpen || tocOpen
+  const wasOpen = Boolean(previousNavOpen || previousTocOpen)
+  if (open === wasOpen) return
   if (open) {
     lockBody()
     window.addEventListener('keydown', onKeydown)

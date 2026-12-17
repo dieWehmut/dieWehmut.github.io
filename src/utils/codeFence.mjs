@@ -149,7 +149,10 @@ function tokenizeFenceInfo(info) {
       if (character === quote) quote = ''
       continue
     }
-    if (character === '"' || character === "'") {
+    // Quotes only delimit a token or an option value (`title="demo.py"`).
+    // Apostrophes inside prose-like metadata (`js it's demo run`,
+    // `python don't file=a.py`) are literal characters, not quote openers.
+    if ((character === '"' || character === "'") && (!current || current.endsWith('='))) {
       quote = character
       current += character
       continue
@@ -245,6 +248,196 @@ export function isCodeFenceClose(line, fence) {
   return marker[0] === fence.char && marker.length >= fence.length
 }
 
+const QUOTE_CONTAINER = /^( {0,3}>)([ \t]?)/
+const LIST_CONTAINER = /^( {0,3})([*+-]|\d{1,9}[.)])(?:([ \t]+)|$)/
+const HORIZONTAL_RULE = /^ {0,3}(?:(?:-[ \t]*){3,}|(?:_[ \t]*){3,}|(?:\*[ \t]*){3,})$/
+const BLANK_LINE = /^[ \t]*$/
+
+function whitespaceWidth(value) {
+  let width = 0
+  for (const character of value) width += character === '\t' ? 4 : 1
+  return width
+}
+
+/**
+ * Consume at least `columns` columns of leading spaces (tabs count as four).
+ * Returns the character count consumed, or -1 when the line has no such
+ * indentation.
+ */
+function consumeIndentColumns(text, columns) {
+  let consumedColumns = 0
+  let consumedCharacters = 0
+
+  while (consumedColumns < columns) {
+    const character = text[consumedCharacters]
+    if (character === ' ') {
+      consumedColumns += 1
+    } else if (character === '\t') {
+      consumedColumns += 4
+    } else {
+      return -1
+    }
+    consumedCharacters += 1
+  }
+
+  return consumedCharacters
+}
+
+/**
+ * Strip the prefixes of containers that are already open on this line. Missing
+ * markers close the container (and anything nested inside it), matching how
+ * Markdown blockquotes and list items end.
+ */
+function stripActiveContainers(line, containers) {
+  let position = 0
+
+  for (let index = 0; index < containers.length; index += 1) {
+    const container = containers[index]
+    const rest = line.slice(position)
+
+    if (container.type === 'quote') {
+      const match = QUOTE_CONTAINER.exec(rest)
+      if (!match) {
+        containers.length = index
+        break
+      }
+      position += match[0].length
+      continue
+    }
+
+    // Blank lines do not close a list item; they only make it loose.
+    if (BLANK_LINE.test(rest)) continue
+    const consumed = consumeIndentColumns(rest, container.indent)
+    if (consumed === -1) {
+      containers.length = index
+      break
+    }
+    position += consumed
+  }
+
+  return position
+}
+
+/**
+ * Open blockquote and list item containers that start on this line. List
+ * markers record the content indentation so following lines can be stripped
+ * down to the item's own block structure before fence matching.
+ */
+function openContainers(line, startPosition, containers) {
+  let position = startPosition
+
+  while (position < line.length) {
+    const rest = line.slice(position)
+    if (BLANK_LINE.test(rest)) break
+
+    const quote = QUOTE_CONTAINER.exec(rest)
+    if (quote) {
+      position += quote[0].length
+      containers.push({ type: 'quote' })
+      continue
+    }
+
+    if (!HORIZONTAL_RULE.test(rest)) {
+      const list = LIST_CONTAINER.exec(rest)
+      if (list) {
+        const leading = list[1].length
+        const marker = list[2]
+        const whitespace = list[3] || ''
+        const measured = whitespaceWidth(whitespace)
+        let consumedWhitespace = whitespace.length
+        let indentWhitespace = measured
+        if (!whitespace) {
+          consumedWhitespace = 0
+          indentWhitespace = 1
+        } else if (measured > 4) {
+          consumedWhitespace = 1
+          indentWhitespace = 1
+        }
+        position += leading + marker.length + consumedWhitespace
+        containers.push({ type: 'list', indent: leading + marker.length + indentWhitespace })
+        continue
+      }
+    }
+
+    break
+  }
+
+  return position
+}
+
+function scanProseFenceLine(line, state) {
+  let position = stripActiveContainers(line, state.containers)
+  position = openContainers(line, position, state.containers)
+  const opening = matchCodeFenceOpen(line.slice(position))
+
+  if (opening) {
+    state.fence = { char: opening.char, length: opening.length }
+    return {
+      fenced: true,
+      opened: true,
+      closed: false,
+      containerDepth: state.containers.length,
+    }
+  }
+
+  return {
+    fenced: false,
+    opened: false,
+    closed: false,
+    containerDepth: state.containers.length,
+  }
+}
+
+/**
+ * Stateful fence scanner shared by segment splitting, progressive chunking and
+ * math protection. It understands blockquote prefixes and list item content
+ * indentation, so a fence nested inside those containers is recognised the
+ * same way Marked parses it.
+ */
+export function createCodeFenceScanner() {
+  const state = { containers: [], fence: null }
+
+  return {
+    scan(line) {
+      const content = line || ''
+      if (state.fence) {
+        const containerCount = state.containers.length
+        const position = stripActiveContainers(content, state.containers)
+        if (state.containers.length === containerCount) {
+          if (isCodeFenceClose(content.slice(position), state.fence)) {
+            state.fence = null
+            return {
+              fenced: true,
+              opened: false,
+              closed: true,
+              containerDepth: state.containers.length,
+            }
+          }
+          return {
+            fenced: true,
+            opened: false,
+            closed: false,
+            containerDepth: state.containers.length,
+          }
+        }
+
+        // The container that owned the fence ended before this line, so the
+        // fenced block ends too and the line is parsed in its new context.
+        state.fence = null
+        return { ...scanProseFenceLine(content, state), closed: true }
+      }
+
+      return scanProseFenceLine(content, state)
+    },
+    get containerDepth() {
+      return state.containers.length
+    },
+    get inFence() {
+      return Boolean(state.fence)
+    },
+  }
+}
+
 /**
  * Split Markdown into alternating prose and fenced code segments. Joining the
  * segment values reproduces the input exactly so callers can rewrite prose
@@ -253,8 +446,8 @@ export function isCodeFenceClose(line, fence) {
 export function splitCodeFenceSegments(source) {
   const text = source || ''
   const lines = text.match(/[^\n]*\n|[^\n]+$/g) || []
+  const scanner = createCodeFenceScanner()
   const segments = []
-  let fence = null
   let buffer = ''
   let fenced = false
 
@@ -266,25 +459,32 @@ export function splitCodeFenceSegments(source) {
 
   for (const line of lines) {
     const content = line.replace(/\n$/, '').replace(/\r$/, '')
-    if (!fence) {
-      const opening = matchCodeFenceOpen(content)
-      if (opening) {
+    const event = scanner.scan(content)
+
+    if (event.fenced) {
+      if (!fenced || event.opened) {
+        // Either prose ends at this opening fence, or a container break closed
+        // the previous fence just before a new one starts on this line.
         flush()
-        fence = opening
         fenced = true
         buffer = line
-      } else {
-        buffer += line
+        continue
+      }
+
+      buffer += line
+      if (event.closed) {
+        flush()
+        fenced = false
       }
       continue
     }
 
-    buffer += line
-    if (isCodeFenceClose(content, fence)) {
+    if (fenced) {
+      // An implicit container break closed the fence before this line.
       flush()
-      fence = null
       fenced = false
     }
+    buffer += line
   }
 
   flush()

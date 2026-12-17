@@ -57,8 +57,7 @@ import {
 } from './mathDelimiters.mjs'
 import { getPublicAssetUrlCandidates, resolvePublicAssetUrl, retryPublicAssetImage } from './publicAssets'
 import {
-  isCodeFenceClose,
-  matchCodeFenceOpen,
+  createCodeFenceScanner,
   parseCodeFenceInfo,
   runnerForFence,
   splitCodeFenceSegments,
@@ -219,10 +218,12 @@ function stripUnsafeAttributes(rawAttrs: string, tagName: string): string {
     }
 
     const normalized = decodeHtmlEntities(value.trim().replace(/^['"]|['"]$/g, ''))
-    if ((lowerName === 'href' || lowerName === 'src') && !isSafeUrl(normalized)) continue
+    const isImageSource = lowerName === 'src' && tagName === 'img'
+    if ((lowerName === 'href' || lowerName === 'src')
+      && !isSafeUrl(normalized, { allowImageData: isImageSource })) continue
     if (lowerName === 'style' && !isSafeStyle(normalized)) continue
 
-    const safeValue = lowerName === 'src' && tagName === 'img'
+    const safeValue = isImageSource
       ? resolvePublicAssetUrl(normalized)
       : normalized
 
@@ -256,24 +257,36 @@ const URL_WHITESPACE = /[\s\u0000-\u001f\u007f-\u009f]+/g
 const URL_PERCENT_ESCAPE = /%([0-9a-f]{2})/gi
 const URL_SCHEME = /^([a-z][a-z0-9+.-]*):/i
 const SAFE_URL_SCHEMES = new Set(['http', 'https', 'mailto'])
+const DANGEROUS_URL_SCHEMES = /^(?:javascript|vbscript|data):/
+const SAFE_IMAGE_DATA_URL = /^data:image\/(?:png|jpe?g|gif|webp|avif|bmp)[;,]/
 
-export function isSafeUrl(url: string): boolean {
+export function isSafeUrl(url: string, options: { allowImageData?: boolean } = {}): boolean {
   if (!url || URL_CONTROL_CHARACTER.test(url)) return false
   const trimmed = url.trim()
   if (!trimmed) return false
   const compact = trimmed.replace(URL_WHITESPACE, '').toLowerCase()
   if (!compact) return false
   // Marked percent-encodes spaces in `<...>` link destinations and HTML often
-  // carries numeric entities, so also inspect a once-decoded copy.
+  // carries numeric entities, so also inspect a once-decoded copy. The decoded
+  // copy only rejects dangerous schemes: a relative path that merely contains
+  // an encoded colon (`foo%3Abar.html`) is a valid destination even though
+  // `foo:` would not pass the scheme allowlist.
   const decoded = compact
     .replace(URL_PERCENT_ESCAPE, (_, hex: string) => String.fromCharCode(Number.parseInt(hex, 16)))
     .replace(URL_WHITESPACE, '')
     .toLowerCase()
-  for (const candidate of [compact, decoded]) {
-    if (/^(?:javascript|vbscript|data):/.test(candidate)) return false
-    const scheme = candidate.match(URL_SCHEME)
-    if (scheme && !SAFE_URL_SCHEMES.has(scheme[1])) return false
+  const allowImageData = Boolean(options.allowImageData)
+
+  const scheme = compact.match(URL_SCHEME)
+  if (scheme) {
+    const allowedImageData = allowImageData && SAFE_IMAGE_DATA_URL.test(compact)
+    if (!SAFE_URL_SCHEMES.has(scheme[1]) && !allowedImageData) return false
   }
+
+  if (DANGEROUS_URL_SCHEMES.test(decoded)) {
+    if (!(allowImageData && SAFE_IMAGE_DATA_URL.test(decoded))) return false
+  }
+
   return true
 }
 
@@ -403,36 +416,29 @@ function isChunkBoundaryStable(state: MarkdownSplitState): boolean {
   return !state.inCodeFence && !state.inDollarMath && !state.inBracketMath && state.detailsDepth <= 0
 }
 
+type CodeFenceLineEvent = {
+  fenced: boolean
+  opened: boolean
+  closed: boolean
+  containerDepth: number
+}
+
 type MarkdownSplitState = {
   detailsDepth: number
   inBracketMath: boolean
   inCodeFence: boolean
-  codeFenceChar: string
-  codeFenceLength: number
   inDollarMath: boolean
 }
 
-function updateMarkdownSplitState(line: string, state: MarkdownSplitState) {
-  if (state.inCodeFence) {
-    // Only a fence that matches the opener (same character, at least as long)
-    // may end the block. Treating every ``` / ~~~ line as a toggle let an inner
-    // fence inside a longer fence end the block early, so chunk boundaries cut
-    // straight through the code and both halves rendered as broken markup.
-    if (isCodeFenceClose(line, { char: state.codeFenceChar, length: state.codeFenceLength })) {
-      state.inCodeFence = false
-      state.codeFenceChar = ''
-      state.codeFenceLength = 0
-    }
-    return
-  }
-
-  const openingFence = matchCodeFenceOpen(line)
-  if (openingFence) {
-    state.inCodeFence = true
-    state.codeFenceChar = openingFence.char
-    state.codeFenceLength = openingFence.length
-    return
-  }
+function updateMarkdownSplitState(
+  line: string,
+  state: MarkdownSplitState,
+  fenceEvent: CodeFenceLineEvent,
+) {
+  // The shared container-aware scanner reports whether the line belongs to a
+  // fence, including fences nested in blockquotes or 4-space list item content.
+  state.inCodeFence = fenceEvent.fenced && (!fenceEvent.closed || fenceEvent.opened)
+  if (fenceEvent.fenced) return
 
   const lowerLine = line.toLowerCase()
   state.detailsDepth += countMatches(lowerLine, /<details\b/g)
@@ -454,12 +460,11 @@ function splitMarkdownIntoChunks(source: string): string[] {
   const lines = normalized.split('\n')
   const chunks: string[] = []
   const current: string[] = []
+  const fenceScanner = createCodeFenceScanner()
   const state: MarkdownSplitState = {
     detailsDepth: 0,
     inBracketMath: false,
     inCodeFence: false,
-    codeFenceChar: '',
-    codeFenceLength: 0,
     inDollarMath: false,
   }
   let currentLength = 0
@@ -475,7 +480,12 @@ function splitMarkdownIntoChunks(source: string): string[] {
   }
 
   for (const line of lines) {
+    const fenceEvent = fenceScanner.scan(line)
+    // A boundary is only safe when no fence, math block, details element or
+    // list/blockquote container is left open across the split.
     const stableBeforeLine = isChunkBoundaryStable(state)
+      && !fenceEvent.fenced
+      && fenceEvent.containerDepth === 0
     const isHeading = /^#{1,6}\s+/.test(line)
     if (stableBeforeLine && isHeading && currentLength >= MARKDOWN_CHUNK_MIN_LENGTH) {
       flush()
@@ -483,9 +493,9 @@ function splitMarkdownIntoChunks(source: string): string[] {
 
     current.push(line)
     currentLength += line.length + 1
-    updateMarkdownSplitState(line, state)
+    updateMarkdownSplitState(line, state, fenceEvent)
 
-    const stableAfterLine = isChunkBoundaryStable(state)
+    const stableAfterLine = isChunkBoundaryStable(state) && fenceEvent.containerDepth === 0
     const isBlank = line.trim() === ''
     const endsDetails = /<\/details>\s*$/i.test(line)
     if (

@@ -38,6 +38,12 @@ test('info strings with language and extra attributes parse and resolve runners'
   assert.deepEqual(parseCodeFenceInfo('lang=python file=demo.py'), { lang: 'python', fileName: 'demo.py', runnable: null })
   assert.deepEqual(parseCodeFenceInfo('file=demo.py'), { lang: 'python', fileName: 'demo.py', runnable: null })
   assert.deepEqual(parseCodeFenceInfo('file'), { lang: '', fileName: '', runnable: null })
+  // Apostrophes inside prose-like metadata are not quote delimiters.
+  assert.deepEqual(parseCodeFenceInfo("js it's demo run"), { lang: 'js', fileName: '', runnable: true })
+  assert.equal(resolve("js it's demo run"), 'javascript')
+  assert.deepEqual(parseCodeFenceInfo("python don't file=a.py"), { lang: 'python', fileName: 'a.py', runnable: null })
+  assert.equal(resolve("python don't file=a.py", true), '')
+  assert.deepEqual(parseCodeFenceInfo("python title='a b.py' run"), { lang: 'python', fileName: '', runnable: true })
 })
 
 test('fence matcher follows CommonMark rules for indentation, info strings and closing fences', () => {
@@ -89,6 +95,32 @@ test('fence segmentation preserves source while covering tilde, longer, indented
   assert.deepEqual(splitCodeFenceSegments('```\ncode\n    ```\nstill code\n').map((segment) => segment.fenced), [true])
   assert.deepEqual(splitCodeFenceSegments('```python\nprint(1)\n# still code\n').map((segment) => segment.fenced), [true])
   assert.deepEqual(splitCodeFenceSegments('text\n~~~\nunclosed').map((segment) => segment.fenced), [false, true])
+})
+
+test('fence segmentation follows blockquote prefixes and list item indentation', () => {
+  const quoted = splitCodeFenceSegments('before\n> ~~~md\n> $$\n> x\n> ~~~\nafter\n')
+  assert.deepEqual(quoted.map((segment) => segment.fenced), [false, true, false])
+  assert.equal(quoted[1].value, '> ~~~md\n> $$\n> x\n> ~~~\n')
+  assert.equal(quoted.map((segment) => segment.value).join(''), 'before\n> ~~~md\n> $$\n> x\n> ~~~\nafter\n')
+
+  const listFence = '- item\n\n    ```python\n    x = 1\n    ```\n\nafter\n'
+  const listed = splitCodeFenceSegments(listFence)
+  assert.deepEqual(listed.map((segment) => segment.fenced), [false, true, false])
+  assert.equal(listed[1].value, '    ```python\n    x = 1\n    ```\n')
+  assert.equal(listed.map((segment) => segment.value).join(''), listFence)
+
+  const nested = splitCodeFenceSegments('> - item\n>\n>     ~~~md\n>     x\n>     ~~~\n\npara\n')
+  assert.deepEqual(nested.map((segment) => segment.fenced), [false, true, false])
+  assert.equal(nested[1].value, '>     ~~~md\n>     x\n>     ~~~\n')
+
+  const sameLine = splitCodeFenceSegments('- ```python\n  x = 1\n  ```\nnext\n')
+  assert.deepEqual(sameLine.map((segment) => segment.fenced), [true, false])
+  assert.equal(sameLine[1].value, 'next\n')
+
+  const quotedOpenEnds = splitCodeFenceSegments('> ```\n> code\noutside\n')
+  assert.deepEqual(quotedOpenEnds.map((segment) => segment.fenced), [true, false])
+  assert.equal(quotedOpenEnds[0].value, '> ```\n> code\n')
+  assert.equal(quotedOpenEnds[1].value, 'outside\n')
 })
 
 test('renderer handles tilde fences, longer closing fences, indented fences and unclosed fences', () => {
@@ -162,6 +194,28 @@ test('metadata normalization and math protection skip code inside longer and til
   assert.equal(countCodeBlocks(longMathFence), 1)
   assert.doesNotMatch(longMathFence, /class="katex/)
   assert.match(longMathFence, /%24%24y%5E2%24%24/)
+
+  const quotedMathFence = renderMarkdown('> ~~~md\n> $$\n> x^2\n> $$\n> ~~~\n')
+  assert.equal(countCodeBlocks(quotedMathFence), 1)
+  assert.match(quotedMathFence, /data-md-lang="md"/)
+  assert.doesNotMatch(quotedMathFence, /class="katex/)
+
+  const listedMathFence = renderMarkdown('- item\n\n    ~~~md\n    $$\n    y^2\n    $$\n    ~~~\n')
+  assert.equal(countCodeBlocks(listedMathFence), 1)
+  assert.match(listedMathFence, /data-md-lang="md"/)
+  assert.doesNotMatch(listedMathFence, /class="katex/)
+})
+
+test('run metadata with apostrophes keeps runner and attachment options', () => {
+  const runnable = renderMarkdown("```js it's demo run\nconsole.log(1)\n```\n")
+  assert.equal(countCodeBlocks(runnable), 1)
+  assert.match(runnable, /data-md-lang="js"/)
+  assert.match(runnable, /data-md-runner="javascript"/)
+
+  const attachment = renderMarkdown("```python don't file=a.py\nprint(1)\n```\n")
+  assert.equal(countCodeBlocks(attachment), 1)
+  assert.match(attachment, /data-md-file-name="a\.py"/)
+  assert.match(attachment, /data-md-lang="python"/)
 })
 
 test('progressive chunking never splits inside longer or unclosed fences', () => {
@@ -178,6 +232,16 @@ test('progressive chunking never splits inside longer or unclosed fences', () =>
   const unclosed = '```python\n' + 'print("still code")\n'.repeat(700)
   assert.ok(unclosed.length > 12000)
   assert.equal(splitMarkdownForProgressiveRender(unclosed).length, 1)
+
+  const listedFence = '- item\n\n    ```python\n' + '    x = 1\n\n'.repeat(1200) + '    ```\n'
+  assert.ok(listedFence.length > 12000)
+  const listedChunks = splitMarkdownForProgressiveRender(listedFence)
+  assert.equal(listedChunks.length, 1)
+  assert.equal(listedChunks[0], listedFence.trim())
+
+  const quotedFence = '> ~~~md\n' + '> # not a heading inside quote fence\n> \n'.repeat(500) + '> ~~~\n'
+  assert.ok(quotedFence.length > 12000)
+  assert.equal(splitMarkdownForProgressiveRender(quotedFence).length, 1)
 })
 
 test('preview excerpts strip fenced code with the same fence rules', () => {

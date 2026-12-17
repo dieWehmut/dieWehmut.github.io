@@ -20,6 +20,8 @@ const allowedUrls = [
   '#',
   '?query=1',
   '//cdn.example.com/asset.js',
+  'foo%3Abar.html',
+  './docs/foo%3Abar.html',
 ]
 
 const rejectedUrls = [
@@ -56,6 +58,9 @@ const rejectedUrls = [
   'vb%09script:msgbox(1)',
   '%6aavascript:alert(1)',
   'data%3atext/html,<b>x</b>',
+  'javascript%3Aalert(1)',
+  'vbscript%3Amsgbox(1)',
+  'data:image/png;base64,AAAA',
   'file:///etc/passwd',
 ]
 
@@ -90,6 +95,58 @@ test('raw HTML anchors and images drop unsafe schemes after entity decoding', ()
     const html = renderMarkdown(source)
     assert.doesNotMatch(html, /\b(?:href|src)=/, source)
     assert.doesNotMatch(html, /javascript:|vbscript:|data:/i, source)
+  }
+})
+
+test('isSafeUrl allows raster image data URLs only when image sources opt in', () => {
+  for (const mime of ['png', 'jpeg', 'jpg', 'gif', 'webp', 'avif', 'bmp']) {
+    const url = `data:image/${mime};base64,AAAA`
+    assert.equal(isSafeUrl(url), false, `${url} must stay invalid for href`)
+    assert.equal(isSafeUrl(url, { allowImageData: true }), true, url)
+  }
+  assert.equal(isSafeUrl('data:image/png,raw-bytes', { allowImageData: true }), true)
+
+  for (const url of [
+    'data:image/svg+xml,<svg/>',
+    'data:text/html,<b>x</b>',
+    'data:image/png',
+    'data:image/pngX;base64,AAAA',
+    'javascript:alert(1)',
+    'data%3Atext/html,<b>x</b>',
+  ]) {
+    assert.equal(isSafeUrl(url, { allowImageData: true }), false, url)
+  }
+})
+
+test('percent-encoded colons stay relative while encoded dangerous schemes are rejected', () => {
+  assert.equal(isSafeUrl('foo%3Abar.html'), true)
+  assert.equal(isSafeUrl('./foo%3Abar.html'), true)
+  const relative = renderMarkdown('[doc](foo%3Abar.html)')
+  assert.match(relative, /href="foo%3Abar\.html"/)
+  for (const url of ['javascript%3Aalert(1)', 'vbscript%3Amsgbox(1)', 'data%3Atext/html,<b>x</b>']) {
+    assert.equal(isSafeUrl(url), false, url)
+  }
+})
+
+test('markdown and raw HTML images keep raster data URLs while links and unsafe payloads drop them', () => {
+  const png = 'data:image/png;base64,iVBORw0KGgoAAAANSUhEUg=='
+  const markdownImage = renderMarkdown(`![pixel](${png})`)
+  assert.match(markdownImage, /<img\b[^>]*\bsrc="data:image\/png;base64,iVBORw0KGgoAAAANSUhEUg=="/)
+  const rawImage = renderMarkdown(`<img src="${png}" alt="pixel">`)
+  assert.match(rawImage, /<img\b[^>]*\bsrc="data:image\/png;base64,iVBORw0KGgoAAAANSUhEUg=="/)
+
+  for (const mime of ['jpeg', 'jpg', 'gif', 'webp', 'avif', 'bmp']) {
+    const url = `data:image/${mime};base64,AAAA`
+    const html = renderMarkdown(`<img src="${url}">`)
+    assert.ok(html.includes(`src="${url}"`), mime)
+  }
+
+  const link = renderMarkdown(`[click](${png})`)
+  assert.doesNotMatch(link, /href=/)
+  for (const url of ['data:image/svg+xml,<svg/>', 'data:text/html,<b>x</b>']) {
+    const html = renderMarkdown(`<img src="${url}">`)
+    assert.doesNotMatch(html, /\bsrc=/, url)
+    assert.doesNotMatch(html, /svg|text\/html/i, url)
   }
 })
 
